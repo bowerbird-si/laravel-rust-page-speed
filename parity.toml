@@ -356,7 +356,7 @@ upstream = "PageSpeed::logPerformanceMetrics() debug logging when app.debug is e
 status = "covered"
 core = false
 tests = [
-  "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::debug_metrics_and_api_middlewares_work_end_to_end",
+  "crates/laravel-rust-page-speed/tests/debug_metrics.rs::debug_metrics_logs_pagespeed_event_when_app_debug_is_enabled",
 ]
 
 [[ability]]

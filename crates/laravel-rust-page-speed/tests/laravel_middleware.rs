@@ -427,51 +427,6 @@ async fn debug_metrics_and_api_middlewares_work_end_to_end() {
         })
         .create();
 
-    // Capture tracing events to verify `log_performance_metrics` emits a DEBUG `PageSpeed` event.
-    struct DebugLogCapture(Arc<std::sync::Mutex<Vec<String>>>);
-    impl tracing::Subscriber for DebugLogCapture {
-        fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
-            meta.level() <= &tracing::Level::DEBUG
-        }
-        fn register_callsite(
-            &self,
-            meta: &'static tracing::Metadata<'static>,
-        ) -> tracing::subscriber::Interest {
-            if self.enabled(meta) {
-                tracing::subscriber::Interest::always()
-            } else {
-                tracing::subscriber::Interest::never()
-            }
-        }
-        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-        fn event(&self, event: &tracing::Event<'_>) {
-            struct MsgVisitor(String);
-            impl tracing::field::Visit for MsgVisitor {
-                fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-                    if !self.0.is_empty() {
-                        self.0.push(' ');
-                    }
-                    self.0.push_str(&format!("{}={:?}", field.name(), value));
-                }
-            }
-            let mut v = MsgVisitor(String::new());
-            event.record(&mut v);
-            self.0.lock().expect("lock").push(v.0);
-        }
-        fn enter(&self, _: &tracing::span::Id) {}
-        fn exit(&self, _: &tracing::span::Id) {}
-    }
-
-    let captured_logs = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let subscriber = DebugLogCapture(Arc::clone(&captured_logs));
-    let dispatch = tracing::Dispatch::new(subscriber);
-    let _guard = tracing::dispatcher::set_default(&dispatch);
-    tracing::callsite::rebuild_interest_cache();
-
     let debug_res = app.get("/debug-html").await;
     debug_res.assert_ok();
     let debug_body = debug_res.text();
@@ -481,15 +436,6 @@ async fn debug_metrics_and_api_middlewares_work_end_to_end() {
         debug_res.header("content-length"),
         Some(debug_body.len().to_string().as_str())
     );
-    drop(_guard);
-    {
-        let logs = captured_logs.lock().expect("lock");
-        assert!(
-            logs.iter()
-                .any(|l| l.contains("PageSpeed") && l.contains("CollapseWhitespace")),
-            "expected PageSpeed debug metrics log, got: {logs:?}"
-        );
-    }
 
     let min_res = app.get("/api/minify").await;
     min_res.assert_ok();

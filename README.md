@@ -90,7 +90,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-rust-page-speed/blob/mai
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-38 tests · 88 PHP fixtures · 3 fuzz targets (counted by `kit readme`)
+39 tests · 88 PHP fixtures · 3 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->
