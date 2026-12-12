@@ -4,8 +4,15 @@
     "type": "project",
     "license": "MIT",
     "require": {
-        "php": "^8.4",
-        "renatomarinho/laravel-page-speed": "v4.4.4"
+        "php": "^8.5",
+        "illuminate/cache": "^13.0",
+        "illuminate/config": "^13.0",
+        "illuminate/container": "^13.0",
+        "illuminate/http": "^13.0",
+        "illuminate/routing": "^13.0",
+        "illuminate/support": "^13.0",
+        "renatomarinho/laravel-page-speed": "4.4.4",
+        "vlucas/phpdotenv": "^5.6"
     },
     "config": {
         "sort-packages": true

@@ -1,0 +1,33 @@
+[package]
+name = "laravel-rust-page-speed-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+laravel-rust-page-speed-core = { path = "../crates/laravel-rust-page-speed-core" }
+
+[[bin]]
+name = "html_transforms"
+path = "fuzz_targets/html_transforms.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "skip_and_response"
+path = "fuzz_targets/skip_and_response.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "api_helpers"
+path = "fuzz_targets/api_helpers.rs"
+test = false
+doc = false
+bench = false

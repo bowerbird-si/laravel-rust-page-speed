@@ -1,0 +1,29 @@
+[package]
+name = "laravel-rust-page-speed-core"
+description = "Rust port of renatomarinho/laravel-page-speed: framework-free HTML optimization transforms and API middleware primitives. Community package, not affiliated with Laravel."
+documentation = "https://docs.rs/laravel-rust-page-speed-core"
+readme = "README.md"
+keywords = ["laravel", "page-speed", "laravel-page-speed", "renatomarinho", "minify"]
+categories = ["web-programming"]
+include = ["src/**", "README.md", "LICENSE", "NOTICE", "Cargo.toml"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+# 1.0.157 is the first version without RUSTSEC-2026-0649 and RUSTSEC-2026-0650.
+serde_json = "1.0.157"
+sha1 = "0.10"
+sha2 = "0.10"
+thiserror = "2"
+url = "2"
+
+[lints]
+workspace = true

@@ -1,0 +1,27 @@
+{
+    "description": "Skip-route wildcard and response guard cases run through renatomarinho/laravel-page-speed v4.4.4.",
+    "skip_cases": [
+        { "id": "skip-default-debugbar", "path": "/_debugbar/open", "patterns": "default" },
+        { "id": "skip-default-horizon", "path": "/horizon/api/stats", "patterns": "default" },
+        { "id": "skip-default-ignition", "path": "/_ignition/health-check", "patterns": "default" },
+        { "id": "skip-default-clockwork", "path": "/clockwork/12345", "patterns": "default" },
+        { "id": "skip-default-telescope", "path": "/telescope/requests", "patterns": "default" },
+        { "id": "skip-default-pdf", "path": "/files/report.pdf", "patterns": "default" },
+        { "id": "skip-default-xml", "path": "/sitemap.xml", "patterns": "default" },
+        { "id": "skip-default-zip", "path": "/downloads/archive.zip", "patterns": "default" },
+        { "id": "skip-default-normal-page", "path": "/articles/hello", "patterns": "default" },
+        { "id": "skip-custom-wildcard-match", "path": "/bar/downloads/100", "patterns": ["*/downloads/*", "*/downloads2/*"] },
+        { "id": "skip-custom-wildcard-miss", "path": "/bar/downloads3/100", "patterns": ["*/downloads/*", "*/downloads2/*"] },
+        { "id": "skip-custom-extension-miss", "path": "/bar/test.php", "patterns": ["*.pdf", "*.csv"] }
+    ],
+    "response_guard_cases": [
+        { "id": "guard-disabled", "enable": false, "content_type": "text/html", "kind": "normal" },
+        { "id": "guard-html-with-charset", "enable": true, "content_type": "text/html; charset=UTF-8", "kind": "normal" },
+        { "id": "guard-empty-content-type", "enable": true, "content_type": "", "kind": "normal" },
+        { "id": "guard-json-skipped", "enable": true, "content_type": "application/json", "kind": "normal" },
+        { "id": "guard-xml-skipped", "enable": true, "content_type": "application/xml", "kind": "normal" },
+        { "id": "guard-plain-skipped", "enable": true, "content_type": "text/plain", "kind": "normal" },
+        { "id": "guard-streamed-skipped", "enable": true, "content_type": "text/html", "kind": "streamed" },
+        { "id": "guard-binary-skipped", "enable": true, "content_type": "text/html", "kind": "binary" }
+    ]
+}

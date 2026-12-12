@@ -5,16 +5,22 @@ schema = 1
 [upstream]
 package = "renatomarinho/laravel-page-speed"
 version = "4.4.4"
-commit = "fd51fccead9e8c7550e7030ecec79e75a3b2dc77"     # the full commit SHA of that release
+commit = "fd51fccead9e8c7550e7030ecec79e75a3b2dc77"
 license = "MIT"
 url = "https://github.com/vinkius-labs/laravel-page-speed"
 
 [environment]
 # The normative PHP environment, pinned by digest. Fixtures generated elsewhere are not committed.
-image = "dunglas/frankenphp:1.13.1-php8.4-bookworm@sha256:433c1d21d37e256069cd65fbb475cc0d2f75240e49a20584712bbe155b033814"
-php = "8.4"
+image = "dunglas/frankenphp:1.13.1-php8.5-bookworm@sha256:0e36938ef0ec00d872c1cbadecf3fdcea15e445b9d86e0f2fc8ab07ed17686de"
+php = "8.5"
 
 [environment.packages]
+"illuminate/cache" = "v13.46.0"
+"illuminate/config" = "v13.46.0"
+"illuminate/container" = "v13.46.0"
+"illuminate/http" = "v13.46.0"
+"illuminate/routing" = "v13.46.0"
+"illuminate/support" = "v13.46.0"
 "renatomarinho/laravel-page-speed" = "v4.4.4"
 
 [regenerate]
@@ -23,19 +29,386 @@ command = "conformance/generate.sh"
 outputs = ["conformance/fixtures"]
 
 [fixtures]
-count = 0
+count = 88
 source = "self"
 
 [parity]
 level = "partial"
 verified = 2026-12-12
 
-# One row per upstream ability, all `planned` at first. Mark at least one row core = true.
-# A covered ability names specific tests or cases, for example:
-# tests = ["tests/limit.rs::multibyte_ellipsis", "conformance/cases/str.json#limit-multibyte"]
-# See the php-parity skill.
+# ---------------------------------------------------------------------------
+# HTML optimization transforms
+# ---------------------------------------------------------------------------
+
 [[ability]]
-id = "example"
-upstream = "Replace with the first ability of renatomarinho/laravel-page-speed"
+id = "html.inline_css"
+upstream = "InlineCss::apply($buffer) extracts inline style attributes into a <style> block in <head>"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/conformance.rs::inline_css_matches_php_fixtures",
+  "conformance/fixtures/html-transforms.json#inline-css-basic",
+  "conformance/fixtures/html-transforms.json#inline-css-duplicate-styles",
+  "conformance/fixtures/html-transforms.json#inline-css-no-styles",
+]
+
+[[ability]]
+id = "html.inline_css.class_merge"
+upstream = "InlineCss::fixHTML() consolidates class attributes while preserving ng-class, :class, v-bind:class, and data-*-class"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/conformance.rs::inline_css_matches_php_fixtures",
+  "conformance/fixtures/html-transforms.json#inline-css-merge-class",
+  "conformance/fixtures/html-transforms.json#inline-css-js-frameworks",
+]
+
+[[ability]]
+id = "html.inline_css.safety"
+upstream = "InlineCss deterministic per-call class numbering, missing </head> guard, and CSS value validation"
+status = "diverged"
+core = false
+reason = "This port uses deterministic per-call class IDs (starting past any existing page_speed_N token in the document), leaves HTML unchanged when </head> is absent, and leaves an inline style attribute in place if its value contains CSS structural characters or closing tags."
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/security_and_edge_cases.rs::inline_css_blocks_style_breakout_and_missing_head",
+]
+
+[[ability]]
+id = "html.elide_attributes"
+upstream = "ElideAttributes::apply($buffer) removes method=get and simplifies disabled/selected while preserving ng-disabled"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/conformance.rs::elide_attributes_matches_php_fixtures",
+  "conformance/fixtures/html-transforms.json#elide-attributes-form-get",
+  "conformance/fixtures/html-transforms.json#elide-attributes-disabled-selected",
+  "conformance/fixtures/html-transforms.json#elide-attributes-preserve-ng-disabled",
+]
+
+[[ability]]
+id = "html.elide_attributes.tag_scope"
+upstream = "ElideAttributes scoped to HTML start tags and <form> elements"
+status = "diverged"
+core = false
+reason = "This port only modifies real HTML start tags (never text nodes, comments, or script/style contents) and only removes method=get on <form> elements."
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/security_and_edge_cases.rs::elide_trim_quotes_and_defer_stay_within_html_start_tags",
+]
+
+[[ability]]
+id = "html.insert_dns_prefetch"
+upstream = "InsertDNSPrefetch::apply($buffer) injects <link rel=\"dns-prefetch\"> for external resource hosts while ignoring script/JSON-LD"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/conformance.rs::insert_dns_prefetch_matches_php_fixtures",
+  "conformance/fixtures/html-transforms.json#dns-prefetch-external-urls",
+  "conformance/fixtures/html-transforms.json#dns-prefetch-dedup-and-script-src",
+  "conformance/fixtures/html-transforms.json#dns-prefetch-ignore-json-ld-and-js",
+  "conformance/fixtures/html-transforms.json#dns-prefetch-no-external",
+]
+
+[[ability]]
+id = "html.insert_dns_prefetch.host_validation"
+upstream = "InsertDNSPrefetch URL host validation, document-order discovery, and <head ...> tag parsing"
+status = "diverged"
+core = false
+reason = "This port validates extracted external URLs with a strict RFC parser (rejecting userinfo and non-hostname characters), collects hosts in single-pass document order, and inserts after any <head...> start tag with attributes."
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/security_and_edge_cases.rs::insert_dns_prefetch_rejects_malformed_and_userinfo_urls",
+]
+
+[[ability]]
+id = "html.remove_comments.html"
+upstream = "RemoveComments::apply($buffer) removes HTML comments while preserving IE conditional comments"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/conformance.rs::remove_comments_matches_php_fixtures",
+  "conformance/fixtures/html-transforms.json#remove-comments-html-basic",
+  "conformance/fixtures/html-transforms.json#remove-comments-conditional-ie",
+  "conformance/fixtures/html-transforms.json#remove-comments-text-slashes-preserved",
+]
+
+[[ability]]
+id = "html.remove_comments.css"
+upstream = "RemoveComments::apply($buffer) removes CSS block comments inside <style>"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/conformance.rs::remove_comments_matches_php_fixtures",
+  "conformance/fixtures/html-transforms.json#remove-comments-css-style",
+]
+
+[[ability]]
+id = "html.remove_comments.js"
+upstream = "RemoveComments::apply($buffer) removes JS single-line and multi-line comments inside <script> while preserving strings, templates, regexes, and URLs"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/conformance.rs::remove_comments_matches_php_fixtures",
+  "conformance/fixtures/html-transforms.json#remove-comments-js-single-and-multiline",
+  "conformance/fixtures/html-transforms.json#remove-comments-js-urls-and-strings",
+  "conformance/fixtures/html-transforms.json#remove-comments-js-regex-and-template",
+]
+
+[[ability]]
+id = "html.remove_comments.safety"
+upstream = "RemoveComments boundary preservation, CSS string/URL protection, and non-JS <script> preservation"
+status = "diverged"
+core = false
+reason = "This port skips non-JavaScript <script> types (such as application/ld+json), never strips // inside <style>, preserves identifier/operator separators in JS, and keeps a boundary when removing a comment would join adjacent text into HTML or closing-tag markup."
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/security_and_edge_cases.rs::remove_comments_never_turns_inert_text_into_markup_or_breaks_css_js",
+]
+
+[[ability]]
+id = "html.trim_urls"
+upstream = "TrimUrls::apply($buffer) strips http:/https: from src, href, and action while preserving xmlns and JS"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/conformance.rs::trim_urls_matches_php_fixtures",
+  "conformance/fixtures/html-transforms.json#trim-urls-basic",
+  "conformance/fixtures/html-transforms.json#trim-urls-preserve-xmlns-and-js",
+  "conformance/fixtures/html-transforms.json#trim-urls-single-and-double-quotes",
+]
+
+[[ability]]
+id = "html.trim_urls.tag_scope"
+upstream = "TrimUrls scoped to exact src, href, and action attributes in start tags with http(s):// values"
+status = "diverged"
+core = false
+reason = "This port only rewrites exact src, href, and action attributes inside HTML start tags whose value begins with http:// or https://, leaving data-src, data-href, non-hierarchical http: values, and text nodes untouched."
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/security_and_edge_cases.rs::elide_trim_quotes_and_defer_stay_within_html_start_tags",
+]
+
+[[ability]]
+id = "html.remove_quotes.void_elements"
+upstream = "RemoveQuotes::apply($buffer) removes trailing /> on HTML5 void elements while preserving non-void SVG elements"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/conformance.rs::remove_quotes_matches_php_fixtures",
+  "conformance/fixtures/html-transforms.json#remove-quotes-void-elements",
+  "conformance/fixtures/html-transforms.json#remove-quotes-preserve-svg-non-void",
+]
+
+[[ability]]
+id = "html.remove_quotes.attributes"
+upstream = "RemoveQuotes::apply($buffer) removes safe double quotes on 9 targeted attributes while preserving spaces and framework bindings"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/conformance.rs::remove_quotes_matches_php_fixtures",
+  "conformance/fixtures/html-transforms.json#remove-quotes-targeted-attributes",
+  "conformance/fixtures/html-transforms.json#remove-quotes-preserve-spaces-and-vue",
+]
+
+[[ability]]
+id = "html.remove_quotes.html5_safety"
+upstream = "RemoveQuotes HTML5 unquoted attribute value validation"
+status = "diverged"
+core = false
+reason = "This port keeps quotes whenever HTML5 requires them (empty values, values containing quotes, equals, angle brackets, or backticks, or a trailing slash on the final attribute) and never alters /> inside quoted attribute values."
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/security_and_edge_cases.rs::elide_trim_quotes_and_defer_stay_within_html_start_tags",
+]
+
+[[ability]]
+id = "html.collapse_whitespace"
+upstream = "CollapseWhitespace::apply($buffer) checks for HTML document, removes comments, collapses whitespace, and preserves > < spacing"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/conformance.rs::collapse_whitespace_matches_php_fixtures",
+  "conformance/fixtures/html-transforms.json#collapse-whitespace-basic",
+  "conformance/fixtures/html-transforms.json#collapse-whitespace-non-html-unchanged",
+  "conformance/fixtures/html-transforms.json#collapse-whitespace-js-comments-issue-170",
+]
+
+[[ability]]
+id = "html.collapse_whitespace.preserve_tags"
+upstream = "CollapseWhitespace preserves whitespace inside <pre>, <code>, <textarea>, and Livewire/Alpine attributes"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/conformance.rs::collapse_whitespace_matches_php_fixtures",
+  "conformance/fixtures/html-transforms.json#collapse-whitespace-preserve-pre-code-textarea",
+  "conformance/fixtures/html-transforms.json#collapse-whitespace-livewire-alpine",
+]
+
+[[ability]]
+id = "html.collapse_whitespace.rawtext_safety"
+upstream = "CollapseWhitespace preserves <script>, <style>, <xmp>, <plaintext>, and attribute whitespace without placeholder strings"
+status = "diverged"
+core = false
+reason = "This port uses a single-pass lexical HTML scanner with no string-placeholder substitution and preserves whitespace inside <script>, <style>, <xmp>, <plaintext>, and all HTML attributes so JavaScript automatic semicolon insertion and literal content cannot break."
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/security_and_edge_cases.rs::collapse_whitespace_preserves_rawtext_and_has_no_placeholder_injection",
+]
+
+[[ability]]
+id = "html.defer_javascript"
+upstream = "DeferJavascript::apply($buffer) adds defer to external <script src>, respects defer and data-pagespeed-no-defer, and skips inline scripts"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/conformance.rs::defer_javascript_matches_php_fixtures",
+  "conformance/fixtures/html-transforms.json#defer-javascript-external",
+  "conformance/fixtures/html-transforms.json#defer-javascript-preserve-defer-and-no-defer",
+  "conformance/fixtures/html-transforms.json#defer-javascript-skip-inline",
+  "conformance/fixtures/html-transforms.json#defer-javascript-with-type-async-integrity",
+]
+
+[[ability]]
+id = "html.defer_javascript.tag_scope"
+upstream = "DeferJavascript scoped to real <script> start tags with exact src attribute and clean single-space formatting"
+status = "diverged"
+core = false
+reason = "This port only inspects real <script> start tags with an exact src attribute (never matching data-src or <script> substrings inside inline script strings) and appends a single space before defer."
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/security_and_edge_cases.rs::elide_trim_quotes_and_defer_stay_within_html_start_tags",
+]
+
+# ---------------------------------------------------------------------------
+# Specs, utilities, config, and middleware guards
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "specs.void_elements"
+upstream = "HtmlSpecs::voidElements() returns the 14 lowercase HTML5 void elements"
+status = "covered"
+core = false
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/conformance.rs::void_elements_and_config_defaults_match_php",
+  "conformance/fixtures/skip-and-guards.json#skip-default-debugbar",
+]
+
+[[ability]]
+id = "util.format_bytes"
+upstream = "FormatsBytes::formatBytes($bytes) formats byte sizes in B/KB/MB/GB/TB"
+status = "covered"
+core = false
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/conformance.rs::format_bytes_matches_php_fixtures",
+  "conformance/fixtures/api-middlewares.json#format-bytes-zero",
+  "conformance/fixtures/api-middlewares.json#format-bytes-1536",
+  "conformance/fixtures/api-middlewares.json#format-bytes-1gb",
+]
+
+[[ability]]
+id = "config.enable"
+upstream = "config('laravel-page-speed.enable') / LARAVEL_PAGE_SPEED_ENABLE (default true)"
 status = "planned"
 core = true
+
+[[ability]]
+id = "config.skip"
+upstream = "config('laravel-page-speed.skip') default 35 patterns and wildcard path matching"
+status = "covered"
+core = true
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/conformance.rs::void_elements_and_config_defaults_match_php",
+  "crates/laravel-rust-page-speed-core/tests/conformance.rs::skip_patterns_match_php_fixtures",
+  "conformance/fixtures/skip-and-guards.json#skip-default-debugbar",
+  "conformance/fixtures/skip-and-guards.json#skip-custom-wildcard-match",
+]
+
+[[ability]]
+id = "middleware.response_guards"
+upstream = "PageSpeed::shouldProcessPageSpeed() and HTML Content-Type check (skip streamed, binary, and non-HTML)"
+status = "planned"
+core = true
+
+[[ability]]
+id = "middleware.size_limit_and_streaming"
+upstream = "Bounded response body reading (max_response_bytes) with frame replay and zero stream buffering"
+status = "planned"
+core = true
+
+[[ability]]
+id = "middleware.debug_metrics"
+upstream = "PageSpeed::logPerformanceMetrics() debug logging when app.debug is enabled"
+status = "planned"
+core = false
+
+[[ability]]
+id = "provider.register"
+upstream = "ServiceProvider registers package configuration defaults"
+status = "planned"
+core = true
+
+# ---------------------------------------------------------------------------
+# API middlewares
+# ---------------------------------------------------------------------------
+
+[[ability]]
+id = "api.minify_json"
+upstream = "MinifyJson compacts JSON responses and leaves invalid JSON untouched"
+status = "planned"
+core = false
+
+[[ability]]
+id = "api.etag"
+upstream = "ApiETag generates MD5/SHA1/SHA256 ETags, returns 304 on If-None-Match, and sets Cache-Control"
+status = "planned"
+core = false
+
+[[ability]]
+id = "api.security_headers"
+upstream = "ApiSecurityHeaders sets 7 protective API headers including HTTPS-only HSTS without overriding existing headers"
+status = "planned"
+core = false
+
+[[ability]]
+id = "api.compression"
+upstream = "ApiResponseCompression compresses large API responses with gzip, sets Vary, and supports metrics and skip-error options"
+status = "planned"
+core = false
+
+[[ability]]
+id = "api.compression.brotli"
+upstream = "ApiResponseCompression optional PHP brotli_compress extension"
+status = "diverged"
+core = false
+reason = "This port ships pure-Rust gzip compression without adding a Brotli encoder dependency; clients requesting gzip receive gzip encoding and responses otherwise pass through unchanged."
+
+[[ability]]
+id = "api.performance_headers"
+upstream = "ApiPerformanceHeaders adds X-Response-Time, X-Request-ID, and slow request X-Performance-Warning"
+status = "planned"
+core = false
+
+[[ability]]
+id = "api.performance_headers.runtime_metrics"
+upstream = "ApiPerformanceHeaders PHP memory_get_peak_usage() and DB::enableQueryLog() headers"
+status = "diverged"
+core = false
+reason = "Async Rust servers share one process allocator across concurrent requests and Laravel for Rust 0.3 does not expose a global DB query log; callers may attach an optional QueryCount request extension when they track queries."
+
+[[ability]]
+id = "api.response_cache"
+upstream = "ApiResponseCache caches GET API responses with TTL, dynamic path tagging with ID normalization, vary headers, and mutation invalidation"
+status = "planned"
+core = false
+
+[[ability]]
+id = "api.circuit_breaker"
+upstream = "ApiCircuitBreaker closed/open/half-open state machine with failure/slow thresholds, scope, and 503 fallback"
+status = "planned"
+core = false
+
+[[ability]]
+id = "api.health_check"
+upstream = "ApiHealthCheck serves cached JSON health reports at the configured endpoint with 200/503 status"
+status = "planned"
+core = false
+
+[[ability]]
+id = "api.health_check.php_probes"
+upstream = "ApiHealthCheck PHP runtime probes (ini_get memory_limit, PHP_VERSION, implicit global DB/Queue facades)"
+status = "diverged"
+core = false
+reason = "Laravel for Rust 0.3 has no PHP memory_limit or implicit global DB/Queue facades; ApiHealthCheck accepts explicit pluggable HealthProbe closures instead."

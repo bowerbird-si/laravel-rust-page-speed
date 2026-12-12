@@ -1,0 +1,180 @@
+{
+    "description": "HTML middleware transform cases run through renatomarinho/laravel-page-speed v4.4.4.",
+    "cases": [
+        {
+            "id": "inline-css-basic",
+            "middleware": "InlineCss",
+            "html": "<!DOCTYPE html>\n<html>\n<head><title>Test</title></head>\n<body>\n<div style=\"color: red; padding: 10px;\">Hello</div>\n</body>\n</html>"
+        },
+        {
+            "id": "inline-css-duplicate-styles",
+            "middleware": "InlineCss",
+            "html": "<!DOCTYPE html>\n<html>\n<head></head>\n<body>\n<p style=\"font-weight: bold;\">A</p>\n<p style=\"color: blue;\">B</p>\n<p style=\"font-weight: bold;\">C</p>\n</body>\n</html>"
+        },
+        {
+            "id": "inline-css-merge-class",
+            "middleware": "InlineCss",
+            "html": "<!DOCTYPE html>\n<html>\n<head></head>\n<body>\n<button class=\"btn btn-primary\" style=\"border: 1px solid red;\">Save</button>\n</body>\n</html>"
+        },
+        {
+            "id": "inline-css-js-frameworks",
+            "middleware": "InlineCss",
+            "html": "<!DOCTYPE html>\n<html>\n<head></head>\n<body>\n<div class=\"card\" ng-class=\"{active: isActive}\" style=\"padding: 10px;\">Angular</div>\n<div class=\"box\" v-bind:class=\"vueClasses\" style=\"margin: 5px;\">Vue</div>\n<button :class=\"{ open: isOpen }\" style=\"color: green;\">Alpine</button>\n<div data-css-class=\"keep\" style=\"background: white;\">Data</div>\n</body>\n</html>"
+        },
+        {
+            "id": "inline-css-no-styles",
+            "middleware": "InlineCss",
+            "html": "<!DOCTYPE html>\n<html><head></head><body><p class=\"plain\">No styles</p></body></html>"
+        },
+        {
+            "id": "elide-attributes-form-get",
+            "middleware": "ElideAttributes",
+            "html": "<!DOCTYPE html>\n<html><body><form method=\"get\" class=\"search\"><input type=\"text\"></form><form method=get action=\"/search\"></form><form method=\"post\"></form></body></html>"
+        },
+        {
+            "id": "elide-attributes-disabled-selected",
+            "middleware": "ElideAttributes",
+            "html": "<!DOCTYPE html>\n<html><body><input type=\"text\" disabled=\"true\" value=\"a\"><input type=\"text\" disabled=true><button disabled=\"disabled\">OK</button><select><option selected=\"selected\" class=\"s\">A</option><option selected=selected>B</option></select></body></html>"
+        },
+        {
+            "id": "elide-attributes-preserve-ng-disabled",
+            "middleware": "ElideAttributes",
+            "html": "<!DOCTYPE html>\n<html><body><button type=\"submit\" ng-disabled=\"form.$invalid || loading\">Go</button></body></html>"
+        },
+        {
+            "id": "dns-prefetch-external-urls",
+            "middleware": "InsertDNSPrefetch",
+            "html": "<!DOCTYPE html>\n<html>\n<head>\n<title>Test</title>\n<link rel=\"stylesheet\" href=\"https://cdn.example.com/app.css\">\n</head>\n<body>\n<img src=\"http://images.example.org/a.png\">\n<a href=\"https://docs.example.net/guide\">Guide</a>\n<a href=\"/relative/path\">Local</a>\n</body>\n</html>"
+        },
+        {
+            "id": "dns-prefetch-dedup-and-script-src",
+            "middleware": "InsertDNSPrefetch",
+            "html": "<!DOCTYPE html>\n<html>\n<head>\n<script src=\"https://cdn.example.com/a.js\"></script>\n<script src=\"https://cdn.example.com/b.js\"></script>\n<script src=\"https://analytics.example.io/t.js\"></script>\n</head>\n<body>\n<iframe src=\"https://embed.example.org/v\"></iframe>\n<video src=\"https://media.example.org/v.mp4\"></video>\n<audio src=\"https://audio.example.org/a.mp3\"></audio>\n<source src=\"https://cdn.example.com/s.webm\">\n</body>\n</html>"
+        },
+        {
+            "id": "dns-prefetch-ignore-json-ld-and-js",
+            "middleware": "InsertDNSPrefetch",
+            "html": "<!DOCTYPE html>\n<html>\n<head>\n<title>Test</title>\n<script type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"url\":\"https://ignored.example.com\"}</script>\n<script>fetch(\"https://api.ignored.example.com/v1\");</script>\n</head>\n<body>\n<a href=\"https://visible.example.com/page\">Link</a>\n</body>\n</html>"
+        },
+        {
+            "id": "dns-prefetch-no-external",
+            "middleware": "InsertDNSPrefetch",
+            "html": "<!DOCTYPE html>\n<html><head><link rel=\"stylesheet\" href=\"/app.css\"></head><body><a href=\"/about\">About</a></body></html>"
+        },
+        {
+            "id": "remove-comments-html-basic",
+            "middleware": "RemoveComments",
+            "html": "<!DOCTYPE html>\n<html>\n<head><!-- meta comment --><title>T</title></head>\n<body><!-- body\nmultiline\ncomment --><p>Hello</p></body>\n</html>"
+        },
+        {
+            "id": "remove-comments-conditional-ie",
+            "middleware": "RemoveComments",
+            "html": "<!DOCTYPE html>\n<!--[if IE 8]> <html lang=\"en\" class=\"ie8\"> <![endif]-->\n<!--[if !IE]><!--><html lang=\"en\"><!--<![endif]-->\n<body><!--[if lte IE 9]><p>Old</p><![endif]--><!-- strip me --><p>Ok</p></body>\n</html>"
+        },
+        {
+            "id": "remove-comments-css-style",
+            "middleware": "RemoveComments",
+            "html": "<!DOCTYPE html>\n<html>\n<head><style>.a { /* inline */ color: black; /* multi\nline */ }</style></head>\n<body></body>\n</html>"
+        },
+        {
+            "id": "remove-comments-js-single-and-multiline",
+            "middleware": "RemoveComments",
+            "html": "<!DOCTYPE html>\n<html>\n<body>\n<script>\n// line comment\nvar a = 1; // trailing\n/* multi\nline */\nconsole.log(a);\n</script>\n</body>\n</html>"
+        },
+        {
+            "id": "remove-comments-js-urls-and-strings",
+            "middleware": "RemoveComments",
+            "html": "<!DOCTYPE html>\n<html>\n<body>\n<script>\nvar u1 = \"https://example.com/path\"; // keep url\nvar u2 = 'http://test.example.org/';\nvar u3 = \"//cdn.example.com/a.js\";\nvar s = \"not a // comment\";\n</script>\n</body>\n</html>"
+        },
+        {
+            "id": "remove-comments-js-regex-and-template",
+            "middleware": "RemoveComments",
+            "html": "<!DOCTYPE html>\n<html>\n<body>\n<script>\nvar re = /http:\\/\\/\\//gi; // regex comment\nvar tpl = `has // inside`; // template comment\n</script>\n</body>\n</html>"
+        },
+        {
+            "id": "remove-comments-text-slashes-preserved",
+            "middleware": "RemoveComments",
+            "html": "<!DOCTYPE html>\n<html><body><p>Hello /* not a comment */ and // not a comment</p></body></html>"
+        },
+        {
+            "id": "trim-urls-basic",
+            "middleware": "TrimUrls",
+            "html": "<!DOCTYPE html>\n<html><head><link rel=\"stylesheet\" href=\"https://cdn.example.com/app.css\"></head><body><img src=\"http://img.example.com/a.jpg\"><form action=\"https://example.com/submit\"></form></body></html>"
+        },
+        {
+            "id": "trim-urls-preserve-xmlns-and-js",
+            "middleware": "TrimUrls",
+            "html": "<!DOCTYPE html>\n<html><body><svg xmlns=\"http://www.w3.org/2000/svg\"></svg><script>var u = \"https://api.example.com\";</script><a href=\"https://example.com/x\">X</a></body></html>"
+        },
+        {
+            "id": "trim-urls-single-and-double-quotes",
+            "middleware": "TrimUrls",
+            "html": "<!DOCTYPE html>\n<html><body><a href='https://single.example.com/a'>A</a><img src=\"http://double.example.com/b.png\"></body></html>"
+        },
+        {
+            "id": "remove-quotes-void-elements",
+            "middleware": "RemoveQuotes",
+            "html": "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"/><link rel=\"icon\" href=\"/f.ico\"/></head><body><img src=\"/a.png\" width=\"100\"/><br/><hr/><input type=\"text\" name=\"q\"/></body></html>"
+        },
+        {
+            "id": "remove-quotes-preserve-svg-non-void",
+            "middleware": "RemoveQuotes",
+            "html": "<!DOCTYPE html>\n<html><body><svg width=\"100\" height=\"50\"><path d=\"M 0 0 L 10 10\" fill=\"green\"/></svg></body></html>"
+        },
+        {
+            "id": "remove-quotes-targeted-attributes",
+            "middleware": "RemoveQuotes",
+            "html": "<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"></head><body><img src=\"/a.png\" width=\"250\" height=\"120\" align=\"left\" border=\"0\" crossorigin=\"anonymous\"><script type=\"text/javascript\" src=\"/app.js\"></script></body></html>"
+        },
+        {
+            "id": "remove-quotes-preserve-spaces-and-vue",
+            "middleware": "RemoveQuotes",
+            "html": "<!DOCTYPE html>\n<html><body><img src=\"tile whitespace.png\" width=\"250\"><input type=\"text\" name=\"name with spaces\" value=\"keep me\"><vue-component :src=\"'src'\" :type=\"'type'\" :width=\"200\"></vue-component></body></html>"
+        },
+        {
+            "id": "collapse-whitespace-basic",
+            "middleware": "CollapseWhitespace",
+            "html": "<!DOCTYPE html>\n<html>\n    <head>\n        <meta charset=\"utf-8\">\n        <title>Test</title>\n    </head>\n    <body>\n        <!-- strip -->\n        <h1>Hello    World</h1>\n        <p>First</p>\n        <p>Second</p>\n    </body>\n</html>"
+        },
+        {
+            "id": "collapse-whitespace-preserve-pre-code-textarea",
+            "middleware": "CollapseWhitespace",
+            "html": "<!DOCTYPE html>\n<html>\n<body>\n    <pre>\nline 1\n    line 2\n    </pre>\n    <p>Inline <code>a    =    1</code></p>\n    <textarea name=\"t\">\nRow 1\n  Row 2\n</textarea>\n</body>\n</html>"
+        },
+        {
+            "id": "collapse-whitespace-livewire-alpine",
+            "middleware": "CollapseWhitespace",
+            "html": "<!DOCTYPE html>\n<html>\n<body>\n    <div wire:id=\"abc\" x-data=\"{ open: false,   label: 'a  b' }\">\n        <input type=\"text\" wire:model=\"name\">\n        <button wire:click=\"save\">Save</button>\n    </div>\n</body>\n</html>"
+        },
+        {
+            "id": "collapse-whitespace-non-html-unchanged",
+            "middleware": "CollapseWhitespace",
+            "html": "Plain text\n    with   indentation\n"
+        },
+        {
+            "id": "collapse-whitespace-js-comments-issue-170",
+            "middleware": "CollapseWhitespace",
+            "html": "<!DOCTYPE html>\n<html>\n<body>\n<script>\nconsole.log('foo'); // undefined\nvar foo = 'bar';\nconsole.log(foo); // bar\n</script>\n</body>\n</html>"
+        },
+        {
+            "id": "defer-javascript-external",
+            "middleware": "DeferJavascript",
+            "html": "<!DOCTYPE html>\n<html><head><script src=\"/js/app.js\"></script></head><body></body></html>"
+        },
+        {
+            "id": "defer-javascript-preserve-defer-and-no-defer",
+            "middleware": "DeferJavascript",
+            "html": "<!DOCTYPE html>\n<html><head><script src=\"/a.js\" defer></script><script src=\"/b.js\" data-pagespeed-no-defer></script><script src=\"/c.js\"></script></head><body></body></html>"
+        },
+        {
+            "id": "defer-javascript-skip-inline",
+            "middleware": "DeferJavascript",
+            "html": "<!DOCTYPE html>\n<html><head><script>console.log('inline');</script></head><body></body></html>"
+        },
+        {
+            "id": "defer-javascript-with-type-async-integrity",
+            "middleware": "DeferJavascript",
+            "html": "<!DOCTYPE html>\n<html><head><script type=\"text/javascript\" src=\"/a.js\"></script><script type=\"module\" src=\"/m.js\"></script><script src=\"/b.js\" async></script><script src=\"/c.js\" integrity=\"sha256-abc\" crossorigin=\"anonymous\"></script></head><body></body></html>"
+        }
+    ]
+}

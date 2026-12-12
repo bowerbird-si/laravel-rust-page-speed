@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,7 +13,7 @@ homepage = "https://oss.bowerbird.si/page-speed/"
 authors = ["Bowerbird SI"]
 
 [workspace.dependencies]
-# The framework, when a crate needs it (add `laravel-rust.workspace = true` to that crate):
+# Added in adapter PR:
 # laravel-rust = { version = "0.3", default-features = false }
 [workspace.lints.rust]
 unsafe_code = "forbid"

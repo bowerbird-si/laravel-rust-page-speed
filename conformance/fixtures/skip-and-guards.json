@@ -1,0 +1,278 @@
+{
+    "skip_cases": [
+        {
+            "id": "skip-default-debugbar",
+            "path": "/_debugbar/open",
+            "patterns": "default",
+            "skipped": true
+        },
+        {
+            "id": "skip-default-horizon",
+            "path": "/horizon/api/stats",
+            "patterns": "default",
+            "skipped": true
+        },
+        {
+            "id": "skip-default-ignition",
+            "path": "/_ignition/health-check",
+            "patterns": "default",
+            "skipped": true
+        },
+        {
+            "id": "skip-default-clockwork",
+            "path": "/clockwork/12345",
+            "patterns": "default",
+            "skipped": true
+        },
+        {
+            "id": "skip-default-telescope",
+            "path": "/telescope/requests",
+            "patterns": "default",
+            "skipped": true
+        },
+        {
+            "id": "skip-default-pdf",
+            "path": "/files/report.pdf",
+            "patterns": "default",
+            "skipped": true
+        },
+        {
+            "id": "skip-default-xml",
+            "path": "/sitemap.xml",
+            "patterns": "default",
+            "skipped": true
+        },
+        {
+            "id": "skip-default-zip",
+            "path": "/downloads/archive.zip",
+            "patterns": "default",
+            "skipped": true
+        },
+        {
+            "id": "skip-default-normal-page",
+            "path": "/articles/hello",
+            "patterns": "default",
+            "skipped": false
+        },
+        {
+            "id": "skip-custom-wildcard-match",
+            "path": "/bar/downloads/100",
+            "patterns": [
+                "*/downloads/*",
+                "*/downloads2/*"
+            ],
+            "skipped": true
+        },
+        {
+            "id": "skip-custom-wildcard-miss",
+            "path": "/bar/downloads3/100",
+            "patterns": [
+                "*/downloads/*",
+                "*/downloads2/*"
+            ],
+            "skipped": false
+        },
+        {
+            "id": "skip-custom-extension-miss",
+            "path": "/bar/test.php",
+            "patterns": [
+                "*.pdf",
+                "*.csv"
+            ],
+            "skipped": false
+        }
+    ],
+    "response_guard_cases": [
+        {
+            "id": "guard-disabled",
+            "enable": false,
+            "content_type": "text/html",
+            "kind": "normal",
+            "processed": false
+        },
+        {
+            "id": "guard-html-with-charset",
+            "enable": true,
+            "content_type": "text/html; charset=UTF-8",
+            "kind": "normal",
+            "processed": true
+        },
+        {
+            "id": "guard-empty-content-type",
+            "enable": true,
+            "content_type": "",
+            "kind": "normal",
+            "processed": true
+        },
+        {
+            "id": "guard-json-skipped",
+            "enable": true,
+            "content_type": "application/json",
+            "kind": "normal",
+            "processed": false
+        },
+        {
+            "id": "guard-xml-skipped",
+            "enable": true,
+            "content_type": "application/xml",
+            "kind": "normal",
+            "processed": false
+        },
+        {
+            "id": "guard-plain-skipped",
+            "enable": true,
+            "content_type": "text/plain",
+            "kind": "normal",
+            "processed": false
+        },
+        {
+            "id": "guard-streamed-skipped",
+            "enable": true,
+            "content_type": "text/html",
+            "kind": "streamed",
+            "processed": false
+        },
+        {
+            "id": "guard-binary-skipped",
+            "enable": true,
+            "content_type": "text/html",
+            "kind": "binary",
+            "processed": false
+        }
+    ],
+    "specs": {
+        "void_elements": [
+            "area",
+            "base",
+            "br",
+            "col",
+            "embed",
+            "hr",
+            "img",
+            "input",
+            "link",
+            "meta",
+            "param",
+            "source",
+            "track",
+            "wbr"
+        ],
+        "default_config": {
+            "enable": true,
+            "skip": [
+                "_debugbar/*",
+                "horizon/*",
+                "_ignition/*",
+                "clockwork/*",
+                "telescope/*",
+                "*.xml",
+                "*.less",
+                "*.pdf",
+                "*.doc",
+                "*.txt",
+                "*.ico",
+                "*.rss",
+                "*.zip",
+                "*.mp3",
+                "*.rar",
+                "*.exe",
+                "*.wmv",
+                "*.avi",
+                "*.ppt",
+                "*.mpg",
+                "*.mpeg",
+                "*.tif",
+                "*.wav",
+                "*.mov",
+                "*.psd",
+                "*.ai",
+                "*.xls",
+                "*.mp4",
+                "*.m4a",
+                "*.swf",
+                "*.dat",
+                "*.dmg",
+                "*.iso",
+                "*.flv",
+                "*.m4v",
+                "*.torrent"
+            ],
+            "api": {
+                "min_compression_size": 1024,
+                "show_compression_metrics": false,
+                "skip_error_compression": false,
+                "track_queries": false,
+                "query_threshold": 20,
+                "slow_request_threshold": 1000,
+                "etag_algorithm": "md5",
+                "etag_max_age": 300,
+                "referrer_policy": "strict-origin-when-cross-origin",
+                "hsts_max_age": 31536000,
+                "hsts_include_subdomains": false,
+                "content_security_policy": "default-src 'none'; frame-ancestors 'none'",
+                "permissions_policy": "geolocation=(), microphone=(), camera=()",
+                "cache": {
+                    "enabled": false,
+                    "driver": "redis",
+                    "ttl": 300,
+                    "per_user": false,
+                    "cache_authenticated": false,
+                    "track_metrics": true,
+                    "vary_headers": [],
+                    "cacheable_content_types": [
+                        "application/json",
+                        "application/xml",
+                        "application/vnd.api+json"
+                    ],
+                    "purge_methods": [
+                        "POST",
+                        "PUT",
+                        "PATCH",
+                        "DELETE"
+                    ],
+                    "dynamic_tagging": {
+                        "enabled": true,
+                        "ignore_segments": [
+                            "api"
+                        ],
+                        "normalize_ids": true,
+                        "max_depth": 5
+                    }
+                },
+                "health": {
+                    "endpoint": "/health",
+                    "cache_results": true,
+                    "include_app_info": true,
+                    "checks": {
+                        "database": true,
+                        "cache": true,
+                        "disk": true,
+                        "memory": true,
+                        "queue": false
+                    },
+                    "thresholds": {
+                        "database_ms": 100,
+                        "cache_ms": 50,
+                        "disk_usage_percent": 90,
+                        "memory_usage_percent": 90
+                    }
+                },
+                "circuit_breaker": {
+                    "enabled": false,
+                    "failure_threshold": 5,
+                    "timeout": 60,
+                    "scope": "endpoint",
+                    "slow_threshold_ms": 5000,
+                    "error_codes": [
+                        500,
+                        502,
+                        503,
+                        504
+                    ],
+                    "fallback_status_code": 503,
+                    "fallback_response": null
+                }
+            }
+        }
+    }
+}

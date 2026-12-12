@@ -1,0 +1,378 @@
+{
+    "minify_json_cases": [
+        {
+            "id": "minify-json-pretty",
+            "content_type": "application/json",
+            "input": "{\n    \"id\": 1,\n    \"name\": \"Alice\",\n    \"tags\": [\n        \"rust\",\n        \"laravel\"\n    ]\n}",
+            "output": null,
+            "php_error": "Undefined constant \"VinkiusLabs\\LaravelPageSpeed\\Middleware\\JSON_NO_ERROR\""
+        },
+        {
+            "id": "minify-json-unicode-slashes",
+            "content_type": "application/json",
+            "input": "{\n  \"url\": \"https://example.com/a/b\",\n  \"label\": \"café\"\n}",
+            "output": null,
+            "php_error": "Undefined constant \"VinkiusLabs\\LaravelPageSpeed\\Middleware\\JSON_NO_ERROR\""
+        },
+        {
+            "id": "minify-json-invalid-passthrough",
+            "content_type": "application/json",
+            "input": "{ not valid json",
+            "output": null,
+            "php_error": "Undefined constant \"VinkiusLabs\\LaravelPageSpeed\\Middleware\\JSON_NO_ERROR\""
+        },
+        {
+            "id": "minify-json-vnd-api",
+            "content_type": "application/vnd.api+json",
+            "input": "{\n  \"data\": { \"type\": \"posts\", \"id\": \"1\" }\n}",
+            "output": null,
+            "php_error": "Undefined constant \"VinkiusLabs\\LaravelPageSpeed\\Middleware\\JSON_NO_ERROR\""
+        },
+        {
+            "id": "minify-json-skip-html",
+            "content_type": "text/html",
+            "input": "{\n  \"a\": 1\n}",
+            "output": "{\n  \"a\": 1\n}",
+            "php_error": null
+        }
+    ],
+    "etag_cases": [
+        {
+            "id": "api-etag-md5",
+            "method": "GET",
+            "status": 200,
+            "content_type": "application/json",
+            "body": "{\"id\":1,\"name\":\"Test\"}",
+            "algorithm": "md5",
+            "max_age": 300,
+            "if_none_match": null,
+            "existing_etag": null,
+            "output_status": 200,
+            "output_etag": "\"d8f70929fddb5f7435a923a4f6b0dd26\"",
+            "output_cache_control": "max-age=300, must-revalidate, private",
+            "output_content_type": "application/json",
+            "output_body": "{\"id\":1,\"name\":\"Test\"}"
+        },
+        {
+            "id": "api-etag-sha1",
+            "method": "GET",
+            "status": 200,
+            "content_type": "application/json",
+            "body": "{\"id\":1,\"name\":\"Test\"}",
+            "algorithm": "sha1",
+            "max_age": 300,
+            "if_none_match": null,
+            "existing_etag": null,
+            "output_status": 200,
+            "output_etag": "\"eb7882739a271def8dca346494ab6af33fefbd7f\"",
+            "output_cache_control": "max-age=300, must-revalidate, private",
+            "output_content_type": "application/json",
+            "output_body": "{\"id\":1,\"name\":\"Test\"}"
+        },
+        {
+            "id": "api-etag-sha256",
+            "method": "GET",
+            "status": 200,
+            "content_type": "application/json",
+            "body": "{\"id\":1,\"name\":\"Test\"}",
+            "algorithm": "sha256",
+            "max_age": 600,
+            "if_none_match": null,
+            "existing_etag": null,
+            "output_status": 200,
+            "output_etag": "\"e4c2dc74c66402979c3a6d1cb560698d14e2f57229bff5b6335ebe95eb2e5131\"",
+            "output_cache_control": "max-age=600, must-revalidate, private",
+            "output_content_type": "application/json",
+            "output_body": "{\"id\":1,\"name\":\"Test\"}"
+        },
+        {
+            "id": "api-etag-304-match",
+            "method": "GET",
+            "status": 200,
+            "content_type": "application/json",
+            "body": "{\"id\":1,\"name\":\"Test\"}",
+            "algorithm": "md5",
+            "max_age": 300,
+            "if_none_match": "MATCH",
+            "existing_etag": null,
+            "output_status": 304,
+            "output_etag": "\"d8f70929fddb5f7435a923a4f6b0dd26\"",
+            "output_cache_control": "no-cache, private",
+            "output_content_type": null,
+            "output_body": ""
+        },
+        {
+            "id": "api-etag-skip-post",
+            "method": "POST",
+            "status": 201,
+            "content_type": "application/json",
+            "body": "{\"id\":1}",
+            "algorithm": "md5",
+            "max_age": 300,
+            "if_none_match": null,
+            "existing_etag": null,
+            "output_status": 201,
+            "output_etag": null,
+            "output_cache_control": "no-cache, private",
+            "output_content_type": "application/json",
+            "output_body": "{\"id\":1}"
+        },
+        {
+            "id": "api-etag-skip-404",
+            "method": "GET",
+            "status": 404,
+            "content_type": "application/json",
+            "body": "{\"error\":\"not found\"}",
+            "algorithm": "md5",
+            "max_age": 300,
+            "if_none_match": null,
+            "existing_etag": null,
+            "output_status": 404,
+            "output_etag": null,
+            "output_cache_control": "no-cache, private",
+            "output_content_type": "application/json",
+            "output_body": "{\"error\":\"not found\"}"
+        },
+        {
+            "id": "api-etag-skip-existing",
+            "method": "GET",
+            "status": 200,
+            "content_type": "application/json",
+            "body": "{\"id\":1}",
+            "algorithm": "md5",
+            "max_age": 300,
+            "if_none_match": null,
+            "existing_etag": "\"custom\"",
+            "output_status": 200,
+            "output_etag": "\"custom\"",
+            "output_cache_control": "no-cache, private",
+            "output_content_type": "application/json",
+            "output_body": "{\"id\":1}"
+        }
+    ],
+    "security_headers_cases": [
+        {
+            "id": "api-security-http",
+            "url": "http://api.example.com/status",
+            "content_type": "application/json",
+            "existing_headers": {},
+            "hsts_include_subdomains": false,
+            "output_headers": {
+                "X-Content-Type-Options": "nosniff",
+                "X-Frame-Options": "DENY",
+                "X-XSS-Protection": "0",
+                "Referrer-Policy": "strict-origin-when-cross-origin",
+                "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+                "Permissions-Policy": "geolocation=(), microphone=(), camera=()"
+            }
+        },
+        {
+            "id": "api-security-https-hsts",
+            "url": "https://api.example.com/status",
+            "content_type": "application/json",
+            "existing_headers": {},
+            "hsts_include_subdomains": true,
+            "output_headers": {
+                "X-Content-Type-Options": "nosniff",
+                "X-Frame-Options": "DENY",
+                "X-XSS-Protection": "0",
+                "Referrer-Policy": "strict-origin-when-cross-origin",
+                "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+                "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+                "Permissions-Policy": "geolocation=(), microphone=(), camera=()"
+            }
+        },
+        {
+            "id": "api-security-preserve-existing",
+            "url": "http://api.example.com/status",
+            "content_type": "application/json",
+            "existing_headers": {
+                "X-Frame-Options": "SAMEORIGIN"
+            },
+            "hsts_include_subdomains": false,
+            "output_headers": {
+                "X-Content-Type-Options": "nosniff",
+                "X-Frame-Options": "SAMEORIGIN",
+                "X-XSS-Protection": "0",
+                "Referrer-Policy": "strict-origin-when-cross-origin",
+                "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+                "Permissions-Policy": "geolocation=(), microphone=(), camera=()"
+            }
+        },
+        {
+            "id": "api-security-skip-html",
+            "url": "http://example.com/page",
+            "content_type": "text/html",
+            "existing_headers": {},
+            "hsts_include_subdomains": false,
+            "output_headers": {}
+        }
+    ],
+    "compression_cases": [
+        {
+            "id": "api-compression-gzip-large",
+            "content_type": "application/json",
+            "status": 200,
+            "accept_encoding": "gzip",
+            "original_size": 3961,
+            "body": "[{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"}]",
+            "show_metrics": false,
+            "skip_errors": false,
+            "output_encoding": "gzip",
+            "output_vary": "Accept-Encoding",
+            "has_metrics_headers": false,
+            "smaller_than_original": true,
+            "roundtrip_ok": true
+        },
+        {
+            "id": "api-compression-gzip-metrics",
+            "content_type": "application/json",
+            "status": 200,
+            "accept_encoding": "gzip",
+            "original_size": 3961,
+            "body": "[{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"}]",
+            "show_metrics": true,
+            "skip_errors": false,
+            "output_encoding": "gzip",
+            "output_vary": "Accept-Encoding",
+            "has_metrics_headers": true,
+            "smaller_than_original": true,
+            "roundtrip_ok": true
+        },
+        {
+            "id": "api-compression-skip-small",
+            "content_type": "application/json",
+            "status": 200,
+            "accept_encoding": "gzip",
+            "original_size": 100,
+            "body": "[{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"}]",
+            "show_metrics": false,
+            "skip_errors": false,
+            "output_encoding": null,
+            "output_vary": null,
+            "has_metrics_headers": false,
+            "smaller_than_original": false,
+            "roundtrip_ok": true
+        },
+        {
+            "id": "api-compression-skip-no-accept",
+            "content_type": "application/json",
+            "status": 200,
+            "accept_encoding": "",
+            "original_size": 3961,
+            "body": "[{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"}]",
+            "show_metrics": false,
+            "skip_errors": false,
+            "output_encoding": null,
+            "output_vary": null,
+            "has_metrics_headers": false,
+            "smaller_than_original": false,
+            "roundtrip_ok": true
+        },
+        {
+            "id": "api-compression-skip-error",
+            "content_type": "application/json",
+            "status": 500,
+            "accept_encoding": "gzip",
+            "original_size": 3961,
+            "body": "[{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"},{\"id\":1,\"name\":\"Test User\",\"description\":\"Lorem ipsum dolor sit amet consectetur adipiscing elit\"}]",
+            "show_metrics": false,
+            "skip_errors": true,
+            "output_encoding": null,
+            "output_vary": null,
+            "has_metrics_headers": false,
+            "smaller_than_original": false,
+            "roundtrip_ok": true
+        }
+    ],
+    "cache_tag_cases": [
+        {
+            "id": "api-cache-tags-numeric-id",
+            "path": "/api/users/42/posts/99",
+            "tags": [
+                "path:users",
+                "collection:users",
+                "resource:users",
+                "resource:users:42",
+                "resource:users:42:posts",
+                "resource:users:42:posts:99",
+                "resource:users:{id}",
+                "resource:users:{id}:posts",
+                "resource:users:{id}:posts:{id}",
+                "fqn:users/42/posts/99",
+                "fqn:users/{id}/posts/{id}"
+            ]
+        },
+        {
+            "id": "api-cache-tags-uuid",
+            "path": "/api/orders/550e8400-e29b-41d4-a716-446655440000",
+            "tags": [
+                "path:orders",
+                "collection:orders",
+                "resource:orders",
+                "resource:orders:550e8400-e29b-41d4-a716-446655440000",
+                "resource:orders:{id}",
+                "fqn:orders/550e8400-e29b-41d4-a716-446655440000",
+                "fqn:orders/{id}"
+            ]
+        },
+        {
+            "id": "api-cache-tags-ulid",
+            "path": "/api/items/01ARZ3NDEKTSV4RRFFQ69G5FAV",
+            "tags": [
+                "path:items",
+                "collection:items",
+                "resource:items",
+                "resource:items:01arz3ndektsv4rrffq69g5fav",
+                "resource:items:{id}",
+                "fqn:items/01arz3ndektsv4rrffq69g5fav",
+                "fqn:items/{id}"
+            ]
+        },
+        {
+            "id": "api-cache-tags-hex24",
+            "path": "/api/docs/507f1f77bcf86cd799439011",
+            "tags": [
+                "path:docs",
+                "collection:docs",
+                "resource:docs",
+                "resource:docs:507f1f77bcf86cd799439011",
+                "resource:docs:{id}",
+                "fqn:docs/507f1f77bcf86cd799439011",
+                "fqn:docs/{id}"
+            ]
+        }
+    ],
+    "format_bytes_cases": [
+        {
+            "id": "format-bytes-zero",
+            "bytes": 0,
+            "formatted": "0 B"
+        },
+        {
+            "id": "format-bytes-512",
+            "bytes": 512,
+            "formatted": "512 B"
+        },
+        {
+            "id": "format-bytes-1024",
+            "bytes": 1024,
+            "formatted": "1 KB"
+        },
+        {
+            "id": "format-bytes-1536",
+            "bytes": 1536,
+            "formatted": "1.5 KB"
+        },
+        {
+            "id": "format-bytes-1mb",
+            "bytes": 1048576,
+            "formatted": "1 MB"
+        },
+        {
+            "id": "format-bytes-1gb",
+            "bytes": 1073741824,
+            "formatted": "1 GB"
+        }
+    ]
+}

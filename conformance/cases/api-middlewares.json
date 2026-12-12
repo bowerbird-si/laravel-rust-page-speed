@@ -1,0 +1,46 @@
+{
+    "description": "API middleware cases run through renatomarinho/laravel-page-speed v4.4.4.",
+    "minify_json_cases": [
+        { "id": "minify-json-pretty", "content_type": "application/json", "body": "{\n    \"id\": 1,\n    \"name\": \"Alice\",\n    \"tags\": [\n        \"rust\",\n        \"laravel\"\n    ]\n}" },
+        { "id": "minify-json-unicode-slashes", "content_type": "application/json", "body": "{\n  \"url\": \"https://example.com/a/b\",\n  \"label\": \"café\"\n}" },
+        { "id": "minify-json-invalid-passthrough", "content_type": "application/json", "body": "{ not valid json" },
+        { "id": "minify-json-vnd-api", "content_type": "application/vnd.api+json", "body": "{\n  \"data\": { \"type\": \"posts\", \"id\": \"1\" }\n}" },
+        { "id": "minify-json-skip-html", "content_type": "text/html", "body": "{\n  \"a\": 1\n}" }
+    ],
+    "etag_cases": [
+        { "id": "api-etag-md5", "method": "GET", "status": 200, "content_type": "application/json", "body": "{\"id\":1,\"name\":\"Test\"}", "algorithm": "md5", "max_age": 300, "if_none_match": null, "existing_etag": null },
+        { "id": "api-etag-sha1", "method": "GET", "status": 200, "content_type": "application/json", "body": "{\"id\":1,\"name\":\"Test\"}", "algorithm": "sha1", "max_age": 300, "if_none_match": null, "existing_etag": null },
+        { "id": "api-etag-sha256", "method": "GET", "status": 200, "content_type": "application/json", "body": "{\"id\":1,\"name\":\"Test\"}", "algorithm": "sha256", "max_age": 600, "if_none_match": null, "existing_etag": null },
+        { "id": "api-etag-304-match", "method": "GET", "status": 200, "content_type": "application/json", "body": "{\"id\":1,\"name\":\"Test\"}", "algorithm": "md5", "max_age": 300, "if_none_match": "MATCH", "existing_etag": null },
+        { "id": "api-etag-skip-post", "method": "POST", "status": 201, "content_type": "application/json", "body": "{\"id\":1}", "algorithm": "md5", "max_age": 300, "if_none_match": null, "existing_etag": null },
+        { "id": "api-etag-skip-404", "method": "GET", "status": 404, "content_type": "application/json", "body": "{\"error\":\"not found\"}", "algorithm": "md5", "max_age": 300, "if_none_match": null, "existing_etag": null },
+        { "id": "api-etag-skip-existing", "method": "GET", "status": 200, "content_type": "application/json", "body": "{\"id\":1}", "algorithm": "md5", "max_age": 300, "if_none_match": null, "existing_etag": "\"custom\"" }
+    ],
+    "security_headers_cases": [
+        { "id": "api-security-http", "url": "http://api.example.com/status", "content_type": "application/json", "existing_headers": {}, "hsts_include_subdomains": false },
+        { "id": "api-security-https-hsts", "url": "https://api.example.com/status", "content_type": "application/json", "existing_headers": {}, "hsts_include_subdomains": true },
+        { "id": "api-security-preserve-existing", "url": "http://api.example.com/status", "content_type": "application/json", "existing_headers": { "X-Frame-Options": "SAMEORIGIN" }, "hsts_include_subdomains": false },
+        { "id": "api-security-skip-html", "url": "http://example.com/page", "content_type": "text/html", "existing_headers": {}, "hsts_include_subdomains": false }
+    ],
+    "compression_cases": [
+        { "id": "api-compression-gzip-large", "content_type": "application/json", "status": 200, "accept_encoding": "gzip", "repeat_count": 40, "show_metrics": false, "skip_errors": false },
+        { "id": "api-compression-gzip-metrics", "content_type": "application/json", "status": 200, "accept_encoding": "gzip", "repeat_count": 40, "show_metrics": true, "skip_errors": false },
+        { "id": "api-compression-skip-small", "content_type": "application/json", "status": 200, "accept_encoding": "gzip", "repeat_count": 1, "show_metrics": false, "skip_errors": false },
+        { "id": "api-compression-skip-no-accept", "content_type": "application/json", "status": 200, "accept_encoding": "", "repeat_count": 40, "show_metrics": false, "skip_errors": false },
+        { "id": "api-compression-skip-error", "content_type": "application/json", "status": 500, "accept_encoding": "gzip", "repeat_count": 40, "show_metrics": false, "skip_errors": true }
+    ],
+    "cache_tag_cases": [
+        { "id": "api-cache-tags-numeric-id", "path": "/api/users/42/posts/99" },
+        { "id": "api-cache-tags-uuid", "path": "/api/orders/550e8400-e29b-41d4-a716-446655440000" },
+        { "id": "api-cache-tags-ulid", "path": "/api/items/01ARZ3NDEKTSV4RRFFQ69G5FAV" },
+        { "id": "api-cache-tags-hex24", "path": "/api/docs/507f1f77bcf86cd799439011" }
+    ],
+    "format_bytes_cases": [
+        { "id": "format-bytes-zero", "bytes": 0 },
+        { "id": "format-bytes-512", "bytes": 512 },
+        { "id": "format-bytes-1024", "bytes": 1024 },
+        { "id": "format-bytes-1536", "bytes": 1536 },
+        { "id": "format-bytes-1mb", "bytes": 1048576 },
+        { "id": "format-bytes-1gb", "bytes": 1073741824 }
+    ]
+}
