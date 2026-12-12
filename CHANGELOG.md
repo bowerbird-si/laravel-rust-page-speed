@@ -6,6 +6,10 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-12
+
 ### Added
 
-- The package scaffold.
+- `laravel-rust-page-speed-core`: framework-free, linear-time HTML optimization transforms (`inline_css`, `elide_attributes`, `insert_dns_prefetch`, `remove_comments`, `trim_urls`, `remove_quotes`, `collapse_whitespace`, `defer_javascript`), composable `Pipeline`, wildcard route skip matching, HTTP response/CSP eligibility checks, lossless `minify_json`, RFC 9110 `compute_etag`/`etag_matches`, `security_headers_for`, gzip compression helper, bounded `ResponseCache` with dynamic path tagging, generation-fenced `CircuitBreaker`, and pluggable `HealthChecker`.
+- `laravel-rust-page-speed`: Laravel for Rust 0.3 adapter with `PageSpeedServiceProvider`, `PageSpeedConfig`, `SkipPageSpeed`, `QueryCount`, `CacheUserId`, `RouteName`, `PageSpeedPipeline`, all 8 HTML middlewares, all 8 API middlewares, and bounded stream-safe response body replay.
+- Conformance test suite backed by 88 PHP v4.4.4 fixtures, security and linear-time regression tests, fuzz targets with seed corpora, and full user documentation.

@@ -13,14 +13,14 @@ Add the crate to `Cargo.toml`:
 
 ```toml
 [dependencies]
-laravel-rust-page-speed = { git = "https://github.com/bowerbird-si/laravel-rust-page-speed" }
+laravel-rust-page-speed = "0.1"
 ```
 
 To use only the framework-free HTML transforms and API helpers without pulling in `laravel-rust`, depend on `laravel-rust-page-speed-core` instead:
 
 ```toml
 [dependencies]
-laravel-rust-page-speed-core = { git = "https://github.com/bowerbird-si/laravel-rust-page-speed" }
+laravel-rust-page-speed-core = "0.1"
 ```
 
 ## Quick start

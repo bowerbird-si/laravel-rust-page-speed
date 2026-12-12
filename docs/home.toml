@@ -1,6 +1,6 @@
 tagline = "Rust port of renatomarinho/laravel-page-speed: HTML optimization and API performance middleware for Laravel for Rust"
 lead = "Eight linear-time HTML optimization transforms (inline CSS, attribute elision, DNS prefetch, comment removal, URL trimming, quote removal, whitespace collapse, and script deferring) plus eight API middlewares for Laravel for Rust 0.3. Streamed and oversized responses pass through without buffering, and every transform is verified against 88 PHP-generated fixtures."
-install = "laravel-rust-page-speed = { git = \"https://github.com/bowerbird-si/laravel-rust-page-speed\" }"
+install = "laravel-rust-page-speed = \"0.1\""
 
 [[feature]]
 title = "Eight HTML optimization transforms"
