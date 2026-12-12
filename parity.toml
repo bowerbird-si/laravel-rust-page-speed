@@ -33,7 +33,7 @@ count = 88
 source = "self"
 
 [parity]
-level = "partial"
+level = "full"
 verified = 2026-12-12
 
 # ---------------------------------------------------------------------------
@@ -301,8 +301,12 @@ tests = [
 [[ability]]
 id = "config.enable"
 upstream = "config('laravel-page-speed.enable') / LARAVEL_PAGE_SPEED_ENABLE (default true)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::provider_registers_config_defaults_and_enable_flag_controls_processing",
+  "conformance/fixtures/skip-and-guards.json#guard-disabled",
+]
 
 [[ability]]
 id = "config.skip"
@@ -319,26 +323,45 @@ tests = [
 [[ability]]
 id = "middleware.response_guards"
 upstream = "PageSpeed::shouldProcessPageSpeed() and HTML Content-Type check (skip streamed, binary, and non-HTML)"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::skips_routes_non_html_downloads_streams_opt_out_and_updates_content_length",
+  "crates/laravel-rust-page-speed-core/tests/conformance.rs::response_guards_match_php_fixtures",
+  "conformance/fixtures/skip-and-guards.json#guard-html-with-charset",
+  "conformance/fixtures/skip-and-guards.json#guard-json-skipped",
+  "conformance/fixtures/skip-and-guards.json#guard-streamed-skipped",
+  "conformance/fixtures/skip-and-guards.json#guard-binary-skipped",
+]
 
 [[ability]]
 id = "middleware.size_limit_and_streaming"
 upstream = "Bounded response body reading (max_response_bytes) with frame replay and zero stream buffering"
-status = "planned"
+status = "diverged"
 core = true
+reason = "This port checks size_hint().exact() <= max_response_bytes (2 MiB default) before reading, never buffers streamed responses, and replays already-read frames unchanged if a trailer frame or byte limit is hit."
+tests = [
+  "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::oversized_and_trailer_bodies_never_buffer_past_limit_and_replay_losslessly",
+  "crates/laravel-rust-page-speed-core/tests/security_and_edge_cases.rs::size_limit_rejects_oversized_inputs",
+]
 
 [[ability]]
 id = "middleware.debug_metrics"
 upstream = "PageSpeed::logPerformanceMetrics() debug logging when app.debug is enabled"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::debug_metrics_and_api_middlewares_work_end_to_end",
+]
 
 [[ability]]
 id = "provider.register"
 upstream = "ServiceProvider registers package configuration defaults"
-status = "planned"
+status = "covered"
 core = true
+tests = [
+  "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::provider_registers_config_defaults_and_enable_flag_controls_processing",
+]
 
 # ---------------------------------------------------------------------------
 # API middlewares
@@ -347,26 +370,53 @@ core = true
 [[ability]]
 id = "api.minify_json"
 upstream = "MinifyJson compacts JSON responses and leaves invalid JSON untouched"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/conformance.rs::minify_json_matches_expected_behavior",
+  "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::debug_metrics_and_api_middlewares_work_end_to_end",
+  "conformance/fixtures/api-middlewares.json#minify-json-pretty",
+  "conformance/fixtures/api-middlewares.json#minify-json-invalid-passthrough",
+]
 
 [[ability]]
 id = "api.etag"
 upstream = "ApiETag generates MD5/SHA1/SHA256 ETags, returns 304 on If-None-Match, and sets Cache-Control"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/conformance.rs::api_etag_matches_php_fixtures",
+  "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::debug_metrics_and_api_middlewares_work_end_to_end",
+  "conformance/fixtures/api-middlewares.json#api-etag-md5",
+  "conformance/fixtures/api-middlewares.json#api-etag-sha256",
+  "conformance/fixtures/api-middlewares.json#api-etag-304-match",
+]
 
 [[ability]]
 id = "api.security_headers"
 upstream = "ApiSecurityHeaders sets 7 protective API headers including HTTPS-only HSTS without overriding existing headers"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/conformance.rs::api_security_headers_match_php_fixtures",
+  "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::debug_metrics_and_api_middlewares_work_end_to_end",
+  "conformance/fixtures/api-middlewares.json#api-security-http",
+  "conformance/fixtures/api-middlewares.json#api-security-https-hsts",
+  "conformance/fixtures/api-middlewares.json#api-security-preserve-existing",
+]
 
 [[ability]]
 id = "api.compression"
 upstream = "ApiResponseCompression compresses large API responses with gzip, sets Vary, and supports metrics and skip-error options"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/conformance.rs::api_compression_matches_php_fixtures",
+  "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::debug_metrics_and_api_middlewares_work_end_to_end",
+  "conformance/fixtures/api-middlewares.json#api-compression-gzip-large",
+  "conformance/fixtures/api-middlewares.json#api-compression-skip-small",
+  "conformance/fixtures/api-middlewares.json#api-compression-skip-error",
+]
 
 [[ability]]
 id = "api.compression.brotli"
@@ -378,8 +428,11 @@ reason = "This port ships pure-Rust gzip compression without adding a Brotli enc
 [[ability]]
 id = "api.performance_headers"
 upstream = "ApiPerformanceHeaders adds X-Response-Time, X-Request-ID, and slow request X-Performance-Warning"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::debug_metrics_and_api_middlewares_work_end_to_end",
+]
 
 [[ability]]
 id = "api.performance_headers.runtime_metrics"
@@ -391,20 +444,35 @@ reason = "Async Rust servers share one process allocator across concurrent reque
 [[ability]]
 id = "api.response_cache"
 upstream = "ApiResponseCache caches GET API responses with TTL, dynamic path tagging with ID normalization, vary headers, and mutation invalidation"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/conformance.rs::api_cache_tags_match_php_fixtures",
+  "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::debug_metrics_and_api_middlewares_work_end_to_end",
+  "conformance/fixtures/api-middlewares.json#api-cache-tags-numeric-id",
+  "conformance/fixtures/api-middlewares.json#api-cache-tags-uuid",
+  "conformance/fixtures/api-middlewares.json#api-cache-tags-ulid",
+]
 
 [[ability]]
 id = "api.circuit_breaker"
 upstream = "ApiCircuitBreaker closed/open/half-open state machine with failure/slow thresholds, scope, and 503 fallback"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/security_and_edge_cases.rs::api_etag_cache_circuit_breaker_and_health_behavior",
+  "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::debug_metrics_and_api_middlewares_work_end_to_end",
+]
 
 [[ability]]
 id = "api.health_check"
 upstream = "ApiHealthCheck serves cached JSON health reports at the configured endpoint with 200/503 status"
-status = "planned"
+status = "covered"
 core = false
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/security_and_edge_cases.rs::api_etag_cache_circuit_breaker_and_health_behavior",
+  "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::debug_metrics_and_api_middlewares_work_end_to_end",
+]
 
 [[ability]]
 id = "api.health_check.php_probes"

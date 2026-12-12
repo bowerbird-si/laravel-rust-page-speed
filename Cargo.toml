@@ -13,8 +13,7 @@ homepage = "https://oss.bowerbird.si/page-speed/"
 authors = ["Bowerbird SI"]
 
 [workspace.dependencies]
-# Added in adapter PR:
-# laravel-rust = { version = "0.3", default-features = false }
+laravel-rust = { version = "0.3", default-features = false }
 [workspace.lints.rust]
 unsafe_code = "forbid"
 missing_docs = "deny"
