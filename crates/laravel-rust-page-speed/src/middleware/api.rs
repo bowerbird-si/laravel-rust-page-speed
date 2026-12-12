@@ -3,7 +3,6 @@
 //! Ports of `MinifyJson`, `ApiETag`, `ApiSecurityHeaders`, `ApiResponseCompression`,
 //! `ApiPerformanceHeaders`, `ApiResponseCache`, `ApiCircuitBreaker`, and `ApiHealthCheck`.
 
-use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -19,8 +18,8 @@ use laravel_rust_page_speed_core::api::{
     security_headers_for,
 };
 use laravel_rust_page_speed_core::{
-    cache_control_directive_is_zero, cache_control_has_directive, is_api_content_type,
-    is_api_transform_eligible, is_json_content_type, should_skip_path,
+    cache_control_directive_is_zero, cache_control_directive_u64, cache_control_has_directive,
+    is_api_content_type, is_api_transform_eligible, is_json_content_type, should_skip_path,
 };
 
 use crate::body::{ReadOutcome, read_bounded, rebuild_response, set_content_length};
@@ -532,6 +531,12 @@ impl Middleware for ApiResponseCache {
                 }
             };
 
+            let effective_ttl =
+                effective_cache_ttl(&parts.headers, cache_cfg.ttl_seconds, is_isolated_per_user);
+            if effective_ttl == 0 {
+                return Ok(rebuild_response(parts, Body::from(bytes)));
+            }
+
             let saved_headers = collect_cacheable_headers(&parts.headers);
 
             store.put(
@@ -544,7 +549,7 @@ impl Middleware for ApiResponseCache {
                     expires_at_secs: 0,
                 },
                 &tags,
-                Duration::from_secs(cache_cfg.ttl_seconds),
+                Duration::from_secs(effective_ttl),
             );
 
             parts.headers.insert(
@@ -692,8 +697,44 @@ fn collect_cacheable_headers(headers: &HeaderMap) -> Vec<(String, String)> {
     saved
 }
 
-fn push_framed_field(out: &mut String, label: &str, value: &str) {
-    let _ = write!(out, "{}:{}:{};", label, value.len(), value);
+/// Caps the configured TTL by the response's `s-maxage` (for shared entries) or `max-age`
+/// directive per RFC 9111 so cached responses never outlive origin freshness limits.
+fn effective_cache_ttl(headers: &HeaderMap, configured_ttl: u64, is_isolated_per_user: bool) -> u64 {
+    let mut ttl = configured_ttl;
+    for val in headers.get_all(header::CACHE_CONTROL) {
+        let bytes = val.as_bytes();
+        if !is_isolated_per_user && let Some(s_maxage) = cache_control_directive_u64(bytes, b"s-maxage") {
+            ttl = ttl.min(s_maxage);
+        }
+        if let Some(max_age) = cache_control_directive_u64(bytes, b"max-age") {
+            ttl = ttl.min(max_age);
+        }
+    }
+    ttl
+}
+
+fn push_framed_bytes(out: &mut Vec<u8>, label: &[u8], value: &[u8]) {
+    out.extend_from_slice(&(label.len() as u64).to_be_bytes());
+    out.extend_from_slice(label);
+    out.extend_from_slice(&(value.len() as u64).to_be_bytes());
+    out.extend_from_slice(value);
+}
+
+fn push_header_field_bytes(out: &mut Vec<u8>, label: &[u8], headers: &HeaderMap, name: &HeaderName) {
+    let values: Vec<&[u8]> = headers.get_all(name).iter().map(HeaderValue::as_bytes).collect();
+    out.extend_from_slice(&(label.len() as u64).to_be_bytes());
+    out.extend_from_slice(label);
+    if values.is_empty() {
+        // Explicit absence tag distinguishes missing header from present empty header.
+        out.push(0);
+    } else {
+        out.push(1);
+        out.extend_from_slice(&(values.len() as u64).to_be_bytes());
+        for val in values {
+            out.extend_from_slice(&(val.len() as u64).to_be_bytes());
+            out.extend_from_slice(val);
+        }
+    }
 }
 
 fn build_cache_key(
@@ -701,56 +742,36 @@ fn build_cache_key(
     cfg: &laravel_rust_page_speed_core::api::ApiCacheConfig,
     user_id: Option<&str>,
 ) -> String {
-    let mut raw = String::new();
-    push_framed_field(
+    let mut raw: Vec<u8> = Vec::with_capacity(256);
+
+    // Use Laravel's framework-resolved origin (which honors trusted proxy headers when configured)
+    // alongside the raw Host header bytes.
+    push_framed_bytes(&mut raw, b"req_origin", request.origin().as_bytes());
+    push_header_field_bytes(&mut raw, b"host", request.headers(), &header::HOST);
+    push_header_field_bytes(&mut raw, b"origin", request.headers(), &header::ORIGIN);
+    push_framed_bytes(
         &mut raw,
-        "scheme",
-        if request.is_secure() { "https" } else { "http" },
-    );
-
-    let host = request
-        .headers()
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .or_else(|| request.uri().authority().map(|a| a.as_str()))
-        .unwrap_or("");
-    push_framed_field(&mut raw, "host", host);
-
-    let origin = request
-        .headers()
-        .get(header::ORIGIN)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    push_framed_field(&mut raw, "origin", origin);
-
-    push_framed_field(
-        &mut raw,
-        "uri",
-        request.uri().path_and_query().map_or("/", |pq| pq.as_str()),
+        b"uri",
+        request
+            .uri()
+            .path_and_query()
+            .map_or("/", |pq| pq.as_str())
+            .as_bytes(),
     );
 
     if let Some(uid) = user_id {
-        push_framed_field(&mut raw, "user", uid);
+        push_framed_bytes(&mut raw, b"user", uid.as_bytes());
     }
 
     for hdr in &cfg.vary_headers {
         let lower = hdr.to_ascii_lowercase();
-        let joined = HeaderName::from_bytes(lower.as_bytes())
-            .ok()
-            .map(|name| {
-                request
-                    .headers()
-                    .get_all(&name)
-                    .iter()
-                    .filter_map(|v| v.to_str().ok())
-                    .collect::<Vec<_>>()
-                    .join("\0")
-            })
-            .unwrap_or_default();
-        push_framed_field(&mut raw, &format!("hdr:{lower}"), &joined);
+        let label = format!("hdr:{lower}");
+        if let Ok(name) = HeaderName::from_bytes(lower.as_bytes()) {
+            push_header_field_bytes(&mut raw, label.as_bytes(), request.headers(), &name);
+        }
     }
 
-    let hash = compute_etag(raw.as_bytes(), EtagAlgorithm::Sha256);
+    let hash = compute_etag(&raw, EtagAlgorithm::Sha256);
     format!("laravel_page_speed:api:{}", hash.trim_matches('"'))
 }
 

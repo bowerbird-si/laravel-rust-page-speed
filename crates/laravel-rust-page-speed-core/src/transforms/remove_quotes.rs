@@ -86,7 +86,8 @@ pub fn remove_quotes_with_limits(html: &str, limits: &Limits) -> Result<String, 
             let next_byte = bytes.get(val.raw_span.end).copied();
             let boundary_safe = match next_byte {
                 Some(b) if scanner::is_html_space(b) || b == b'>' => true,
-                Some(b'/') => is_last && strip_self_close,
+                // Allow `/` only when it is the exact void-element closing slash being removed.
+                Some(b'/') => is_last && strip_self_close && val.raw_span.end == span.end.saturating_sub(2),
                 _ => false,
             };
             if !boundary_safe {

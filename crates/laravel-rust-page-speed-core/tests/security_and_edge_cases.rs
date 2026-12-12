@@ -71,17 +71,24 @@ fn inline_css_guards_values_classes_foreign_subtrees_and_head() {
     assert!(out_col.contains("class=\"page_speed_1 page_speed_2\""));
 
     // Single-quoted, unquoted, and duplicate `class` attributes: no duplicate class added, and
-    // later ignored duplicate `class` attributes are never promoted.
+    // later ignored duplicate `class` attributes are never promoted. Duplicate `style` attributes
+    // and CSS string newlines are left inline; unquoted attr before `/>` preserves separator.
     let quote_styles = "<!DOCTYPE html><html><head></head><body>\
         <div class='alpha' style=\"color: green;\">Single</div>\
         <div class=beta style=\"color: green;\">Unquoted</div>\
         <div class=\"first\" class=\"ignored\" style=\"color: green;\">Dup</div>\
+        <div style=\"color: green;\" style=\"color: purple;\">DupStyle</div>\
+        <div style=\"content:'a\nb'\">BadStr</div>\
+        <img class=\"pic\" src=/img style=\"color: green;\"/>\
         <svg><rect style=\"fill: red;\"/></svg>\
         </body></html>";
     let out_qs = inline_css(quote_styles).expect("ok");
     assert!(out_qs.contains("<div class='alpha page_speed_1'>Single</div>"));
     assert!(out_qs.contains("<div class=\"beta page_speed_1\">Unquoted</div>"));
     assert!(out_qs.contains("<div class=\"first page_speed_1\" class=\"ignored\">Dup</div>"));
+    assert!(out_qs.contains("<div style=\"color: green;\" style=\"color: purple;\">DupStyle</div>"));
+    assert!(out_qs.contains("<div style=\"content:'a\nb'\">BadStr</div>"));
+    assert!(out_qs.contains("<img class=\"pic page_speed_1\" src=/img />"));
     assert!(out_qs.contains("<svg><rect style=\"fill: red;\"/></svg>"));
 }
 
@@ -147,15 +154,20 @@ fn remove_comments_preserves_markup_css_tokens_and_js_asi() {
     assert!(!out_fuse.contains("<em>hi"));
     assert!(!out_fuse.contains("&lt;"));
 
-    // CSS `url(//...)`, string literals, and adjacent token boundaries (`1px/*c*/solid`).
+    // CSS `url(//...)`, string literals, adjacent tokens (`1px/*c*/solid`), and compound
+    // selectors (`a/**/.active` must NEVER become descendant selector `a .active`).
     let css_html = "<!DOCTYPE html><html><head><style>\
-        .bg { background: url(//cdn.example.com/a.png); content: \"/* keep */ // keep\"; border: 1px/*c*/solid/*c*/#000; }\
+        a/**/.active { background: url(//cdn.example.com/a.png); content: \"/* keep */ // keep\"; border: 1px/*c*/solid/*c*/#000; }\
         /* remove me */\
         </style></head><body></body></html>";
     let out_css = remove_comments(css_html).expect("ok");
+    assert!(
+        out_css.contains("a/**/.active"),
+        "compound selector must not become descendant: {out_css}"
+    );
     assert!(out_css.contains("url(//cdn.example.com/a.png)"));
     assert!(out_css.contains("\"/* keep */ // keep\""));
-    assert!(out_css.contains("border: 1px solid #000;"));
+    assert!(out_css.contains("border: 1px/*c*/solid/*c*/#000;"));
     assert!(!out_css.contains("remove me"));
 
     // JS block comment with newline preserves ASI line terminator; Unicode line terminators
@@ -199,7 +211,7 @@ fn collapse_whitespace_preserves_formatted_and_rawtext_elements() {
     assert!(out.contains("<textarea>  keep\n  textarea  </textarea>"));
     assert!(out.contains("<xmp>  keep <tags>  </xmp>"));
     assert!(out.contains("const a = 1\nconst b = 2\nreturn\n3"));
-    assert!(out.contains("content: \"a   b\"; border: 1px solid;"));
+    assert!(out.contains("content: \"a   b\"; border: 1px/*c*/solid;"));
 }
 
 #[test]
@@ -296,11 +308,23 @@ fn html_and_api_eligibility_and_csp_guards_work() {
     ));
     assert!(!is_html_eligible(200, [("Content-Type", "text/htmlish")]));
 
-    // Meta CSP hash detection and style-src-attr vs style-src-elem distinction.
+    // Meta CSP hash detection (including HTML character references) and style-src-attr vs elem.
     let meta_hash = "<!DOCTYPE html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'sha256-abc'\"></head><body></body></html>";
     assert!(has_meta_csp_hashes(meta_hash));
+    let meta_entity_hash = "<!DOCTYPE html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"script-src &#x27;sha256-abc&#x27;\"></head><body></body></html>";
+    assert!(has_meta_csp_hashes(meta_entity_hash));
     assert!(!has_meta_csp_hashes(
         "<!DOCTYPE html><html><head></head><body></body></html>"
+    ));
+
+    // Quoted Cache-Control directive argument must NOT be mistaken for a top-level `public`.
+    assert!(!laravel_rust_page_speed_core::cache_control_has_directive(
+        b"private, ext=\"foo, public\"",
+        b"public"
+    ));
+    assert!(laravel_rust_page_speed_core::cache_control_has_directive(
+        b"private, public",
+        b"public"
     ));
 
     assert!(!csp_allows_inline_css_hoist([(
@@ -467,6 +491,26 @@ fn api_etag_cache_circuit_breaker_and_health_behavior() {
     assert_eq!(probe2.state, CircuitState::HalfOpen);
     cb.record_success(&cid, &probe2, Some(171));
     assert_eq!(cb.evaluate(&cid, Some(172)).state, CircuitState::Closed);
+
+    // Zero-timeout circuit still enforces exclusive half-open probe, and eviction + recreation
+    // assigns a fresh global generation so stale tokens cannot affect the replacement entry.
+    let mut zero_cfg = CircuitBreakerConfig::default();
+    zero_cfg.enabled = true;
+    zero_cfg.failure_threshold = 1;
+    zero_cfg.timeout_seconds = 0;
+    zero_cfg.max_circuits = 1;
+    let zcb = CircuitBreaker::new(zero_cfg);
+    let z0 = zcb.evaluate("c1", Some(10));
+    zcb.record_failure("c1", &z0, Some(10));
+    let zp1 = zcb.evaluate("c1", Some(10));
+    assert_eq!(zp1.state, CircuitState::HalfOpen);
+    assert_eq!(zcb.evaluate("c1", Some(10)).state, CircuitState::Open);
+    // Evict `c1` by inserting `c2`, then recreate `c1`; old `zp1` cannot alter new `c1`.
+    let _ = zcb.evaluate("c2", Some(11));
+    let c1_new = zcb.evaluate("c1", Some(12));
+    assert_ne!(c1_new.generation, zp1.generation);
+    zcb.record_failure("c1", &zp1, Some(13));
+    assert_eq!(zcb.evaluate("c1", Some(14)).state, CircuitState::Closed);
 
     // HealthChecker 200 vs 503 and caching
     let mut h_cfg = HealthCheckConfig::default();

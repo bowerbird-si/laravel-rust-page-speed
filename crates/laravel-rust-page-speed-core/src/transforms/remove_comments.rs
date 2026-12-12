@@ -242,10 +242,14 @@ pub(crate) fn strip_css_comments(css: &str) -> String {
                 break;
             }
             let rest = &bytes[i..];
-            if css_needs_separator(out.as_bytes(), rest)
+            // If removing this CSS comment sits directly between two non-delimiter tokens (for
+            // example `a/**/.active` where inserting a space would turn a compound selector into a
+            // descendant selector, or `1px/*c*/solid` where omitting it would merge tokens),
+            // preserve the comment verbatim instead of guessing selector/value context.
+            if css_comment_must_stay(out.as_bytes(), rest)
                 || splice_creates_close_tag(out.as_bytes(), rest, b"</style")
             {
-                out.push(' ');
+                out.push_str(&css[comment_start..i]);
             }
             continue;
         }
@@ -258,22 +262,20 @@ pub(crate) fn strip_css_comments(css: &str) -> String {
     out
 }
 
-/// Returns `true` if removing a CSS comment between `left` and `right` could merge adjacent CSS
-/// tokens (e.g. `1px/*c*/solid`, `a/*c*/b`, `--x/*c*/y`, `100%/*c*/auto`, `a/*c*/.b`, `/ *` -> `/*`).
-fn css_needs_separator(left: &[u8], right: &[u8]) -> bool {
+/// Returns `true` if removing a CSS comment between `left` and `right` could merge adjacent tokens
+/// or alter selector combinators (e.g. `a/**/.active` vs `a .active`, `1px/*c*/solid`, `/` + `*`).
+fn css_comment_must_stay(left: &[u8], right: &[u8]) -> bool {
     let (Some(&l), Some(&r)) = (left.last(), right.first()) else {
         return false;
     };
     if l.is_ascii_whitespace() || r.is_ascii_whitespace() {
         return false;
     }
-    // Never create a new CSS comment or closing sequence by joining `/` and `*`.
     if (l == b'/' && r == b'*') || (l == b'*' && r == b'/') {
         return true;
     }
-    // Punctuation that unambiguously separates CSS tokens needs no inserted space.
     let left_delim = matches!(l, b'{' | b'}' | b';' | b',' | b'(' | b'[');
-    let right_delim = matches!(r, b'{' | b'}' | b';' | b',' | b')' | b']' | b':');
+    let right_delim = matches!(r, b'{' | b'}' | b';' | b',' | b')' | b']');
     !(left_delim || right_delim)
 }
 

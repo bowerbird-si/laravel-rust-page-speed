@@ -22,9 +22,9 @@ pub use format_bytes::format_bytes;
 pub use html_specs::{VOID_ELEMENTS, is_void_element, void_elements};
 pub use limits::{DEFAULT_MAX_INPUT_BYTES, Limits};
 pub use response::{
-    cache_control_directive_is_zero, cache_control_has_directive, csp_allows_inline_css_hoist,
-    has_meta_csp_hashes, is_api_content_type, is_api_transform_eligible, is_html_content_type,
-    is_html_eligible, is_json_content_type, meta_csp_allows_inline_css_hoist,
+    cache_control_directive_is_zero, cache_control_directive_u64, cache_control_has_directive,
+    csp_allows_inline_css_hoist, has_meta_csp_hashes, is_api_content_type, is_api_transform_eligible,
+    is_html_content_type, is_html_eligible, is_json_content_type, meta_csp_allows_inline_css_hoist,
 };
 pub use skip::{DEFAULT_SKIP_PATTERNS, default_skip_patterns, should_skip_path};
 pub use transforms::{

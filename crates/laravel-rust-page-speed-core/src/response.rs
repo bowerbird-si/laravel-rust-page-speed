@@ -135,16 +135,22 @@ pub fn csp_allows_inline_css_hoist(
 }
 
 /// Returns `true` if `html` contains a `<meta http-equiv="Content-Security-Policy">` tag whose
-/// `content` attribute includes an inline hash (`'sha256-'`, `'sha384-'`, or `'sha512-'`).
+/// decoded `content` attribute includes an inline hash (`'sha256-'`, `'sha384-'`, or `'sha512-'`),
+/// or contains an undecodable character reference in a meta CSP policy.
 #[must_use]
 pub fn has_meta_csp_hashes(html: &str) -> bool {
     for policy in extract_meta_csp_policies(html) {
-        let bytes = policy.as_bytes();
-        if CSP_HASH_PREFIXES
-            .iter()
-            .any(|prefix| ascii_contains(bytes, prefix))
-        {
-            return true;
+        match policy {
+            MetaCspPolicy::Ambiguous => return true,
+            MetaCspPolicy::Decoded(decoded) => {
+                let bytes = decoded.as_bytes();
+                if CSP_HASH_PREFIXES
+                    .iter()
+                    .any(|prefix| ascii_contains(bytes, prefix))
+                {
+                    return true;
+                }
+            }
         }
     }
     false
@@ -155,15 +161,25 @@ pub fn has_meta_csp_hashes(html: &str) -> bool {
 #[must_use]
 pub fn meta_csp_allows_inline_css_hoist(html: &str) -> bool {
     for policy in extract_meta_csp_policies(html) {
-        if !csp_policy_allows_inline_css_hoist(policy) {
-            return false;
+        match policy {
+            MetaCspPolicy::Ambiguous => return false,
+            MetaCspPolicy::Decoded(decoded) => {
+                if !csp_policy_allows_inline_css_hoist(&decoded) {
+                    return false;
+                }
+            }
         }
     }
     true
 }
 
-fn extract_meta_csp_policies(html: &str) -> Vec<&str> {
-    if !ascii_contains(html.as_bytes(), b"content-security-policy") {
+enum MetaCspPolicy {
+    Decoded(String),
+    Ambiguous,
+}
+
+fn extract_meta_csp_policies(html: &str) -> Vec<MetaCspPolicy> {
+    if !ascii_contains(html.as_bytes(), b"<meta") {
         return Vec::new();
     }
 
@@ -178,7 +194,7 @@ fn extract_meta_csp_policies(html: &str) -> Vec<&str> {
             continue;
         }
 
-        let mut is_csp = false;
+        let mut http_equiv: Option<&str> = None;
         let mut content: Option<&str> = None;
         for attr in attrs {
             let name = &html[attr.name_span.clone()];
@@ -186,22 +202,146 @@ fn extract_meta_csp_policies(html: &str) -> Vec<&str> {
                 continue;
             };
             let v = html[val.value_span.clone()].trim();
-            if name.eq_ignore_ascii_case("http-equiv")
-                && (v.eq_ignore_ascii_case("content-security-policy")
-                    || v.eq_ignore_ascii_case("content-security-policy-report-only"))
-            {
-                is_csp = true;
+            if name.eq_ignore_ascii_case("http-equiv") && http_equiv.is_none() {
+                http_equiv = Some(v);
             } else if name.eq_ignore_ascii_case("content") && content.is_none() {
                 content = Some(v);
             }
         }
 
-        if is_csp && let Some(policy) = content {
-            policies.push(policy);
+        let Some(raw_equiv) = http_equiv else {
+            continue;
+        };
+        let (decoded_equiv, equiv_unknown_entity) = decode_html_attr_entities(raw_equiv);
+        let is_csp = decoded_equiv.eq_ignore_ascii_case("content-security-policy")
+            || decoded_equiv.eq_ignore_ascii_case("content-security-policy-report-only");
+
+        if equiv_unknown_entity {
+            policies.push(MetaCspPolicy::Ambiguous);
+            continue;
+        }
+        if !is_csp {
+            continue;
+        }
+
+        if let Some(raw_content) = content {
+            let (decoded_content, content_unknown_entity) = decode_html_attr_entities(raw_content);
+            if content_unknown_entity {
+                policies.push(MetaCspPolicy::Ambiguous);
+            } else {
+                policies.push(MetaCspPolicy::Decoded(decoded_content));
+            }
         }
     }
 
     policies
+}
+
+/// Decodes numeric (`&#N;`, `&#xH;`) and common named HTML attribute character references.
+/// Returns `(decoded, had_unknown_entity)`.
+fn decode_html_attr_entities(raw: &str) -> (String, bool) {
+    if !raw.contains('&') {
+        return (raw.to_owned(), false);
+    }
+
+    let bytes = raw.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0;
+    let mut unknown = false;
+
+    while i < len {
+        if bytes[i] != b'&' {
+            let end = next_char_end(raw, i);
+            out.push_str(&raw[i..end]);
+            i = end;
+            continue;
+        }
+
+        let semi = bytes[i + 1..]
+            .iter()
+            .take(16)
+            .position(|&b| b == b';')
+            .map(|rel| i + 1 + rel);
+
+        if let Some(semi_pos) = semi {
+            let body = &raw[i + 1..semi_pos];
+            if let Some(decoded_ch) = decode_single_entity(body) {
+                out.push(decoded_ch);
+                i = semi_pos + 1;
+                continue;
+            }
+            if !body.is_empty() && body.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'#') {
+                unknown = true;
+            }
+        } else if i + 1 < len && bytes[i + 1] == b'#' {
+            // Semicolon-less numeric character reference (valid in HTML5, e.g. `&#39`).
+            let mut j = i + 2;
+            let is_hex = j < len && matches!(bytes[j], b'x' | b'X');
+            if is_hex {
+                j += 1;
+            }
+            let digits_start = j;
+            while j < len
+                && ((is_hex && bytes[j].is_ascii_hexdigit()) || (!is_hex && bytes[j].is_ascii_digit()))
+            {
+                j += 1;
+            }
+            if j > digits_start
+                && let Some(ch) = decode_numeric_entity(&raw[digits_start..j], is_hex)
+            {
+                out.push(ch);
+                i = j;
+                continue;
+            }
+            unknown = true;
+        }
+
+        out.push('&');
+        i += 1;
+    }
+
+    (out, unknown)
+}
+
+fn decode_single_entity(body: &str) -> Option<char> {
+    if let Some(rest) = body.strip_prefix('#') {
+        if let Some(hex) = rest.strip_prefix('x').or_else(|| rest.strip_prefix('X')) {
+            return decode_numeric_entity(hex, true);
+        }
+        return decode_numeric_entity(rest, false);
+    }
+
+    match body {
+        "apos" | "APOS" => Some('\''),
+        "quot" | "QUOT" => Some('"'),
+        "amp" | "AMP" => Some('&'),
+        "lt" | "LT" => Some('<'),
+        "gt" | "GT" => Some('>'),
+        "semi" | "SEMI" => Some(';'),
+        "colon" | "COLON" => Some(':'),
+        "comma" | "COMMA" => Some(','),
+        "Tab" => Some('\t'),
+        "NewLine" => Some('\n'),
+        _ => None,
+    }
+}
+
+fn decode_numeric_entity(digits: &str, is_hex: bool) -> Option<char> {
+    if digits.is_empty() {
+        return None;
+    }
+    let radix = if is_hex { 16 } else { 10 };
+    let code = u32::from_str_radix(digits, radix).ok()?;
+    char::from_u32(code)
+}
+
+fn next_char_end(s: &str, idx: usize) -> usize {
+    let mut end = idx + 1;
+    while end < s.len() && !s.is_char_boundary(end) {
+        end += 1;
+    }
+    end
 }
 
 fn csp_policy_allows_inline_css_hoist(policy: &str) -> bool {
@@ -274,39 +414,120 @@ fn csp_list_allows_unsafe_inline(list: &[&str]) -> bool {
     list.iter().any(|tok| tok.eq_ignore_ascii_case("'unsafe-inline'"))
 }
 
-/// Returns `true` if a `Cache-Control` header value contains `directive` (case-insensitive,
-/// matching bare directive names or `directive=...`).
+/// Returns `true` if a `Cache-Control` header value contains a top-level `directive`
+/// (case-insensitive, ignoring commas inside quoted directive arguments per RFC 9111).
 #[must_use]
 pub fn cache_control_has_directive(value: &[u8], directive: &[u8]) -> bool {
-    for part in value.split(|&b| b == b',') {
-        let trimmed = trim_ows(part);
-        let name_end = trimmed.iter().position(|&b| b == b'=').unwrap_or(trimmed.len());
-        let name = trim_ows(&trimmed[..name_end]);
+    let mut found = false;
+    for_each_cache_control_directive(value, |name, _| {
         if ascii_eq(name, directive) {
-            return true;
+            found = true;
         }
-    }
-    false
+    });
+    found
 }
 
-/// Returns `true` if a `Cache-Control` header value specifies `directive=0` (e.g. `max-age=0`).
+/// Returns `true` if a `Cache-Control` header value specifies a top-level `directive=0`
+/// (e.g. `max-age=0`).
 #[must_use]
 pub fn cache_control_directive_is_zero(value: &[u8], directive: &[u8]) -> bool {
-    for part in value.split(|&b| b == b',') {
-        let trimmed = trim_ows(part);
-        if let Some(eq) = trimmed.iter().position(|&b| b == b'=') {
-            let name = trim_ows(&trimmed[..eq]);
-            let val = trim_ows(&trimmed[eq + 1..]);
-            let val = val
-                .strip_prefix(b"\"")
-                .and_then(|s| s.strip_suffix(b"\""))
-                .unwrap_or(val);
-            if ascii_eq(name, directive) && val == b"0" {
-                return true;
+    cache_control_directive_u64(value, directive) == Some(0)
+}
+
+/// Parses a top-level numeric `Cache-Control` directive value (e.g. `max-age=60` or `s-maxage=30`),
+/// ignoring commas inside quoted directive arguments per RFC 9111.
+#[must_use]
+pub fn cache_control_directive_u64(value: &[u8], directive: &[u8]) -> Option<u64> {
+    let mut parsed: Option<u64> = None;
+    for_each_cache_control_directive(value, |name, raw_val| {
+        if parsed.is_none()
+            && ascii_eq(name, directive)
+            && let Some(val) = raw_val
+            && let Ok(s) = std::str::from_utf8(val)
+            && let Ok(num) = s.parse::<u64>()
+        {
+            parsed = Some(num);
+        }
+    });
+    parsed
+}
+
+/// Iterates over top-level RFC 9111 `Cache-Control` directives without splitting on commas inside
+/// quoted-string values (`"..."` with `\` escapes).
+fn for_each_cache_control_directive<'a>(value: &'a [u8], mut visit: impl FnMut(&'a [u8], Option<&'a [u8]>)) {
+    let len = value.len();
+    let mut i = 0;
+
+    while i < len {
+        while i < len && matches!(value[i], b' ' | b'\t' | b',') {
+            i += 1;
+        }
+        if i >= len {
+            break;
+        }
+
+        let name_start = i;
+        while i < len && !matches!(value[i], b' ' | b'\t' | b'=' | b',') {
+            i += 1;
+        }
+        let name = &value[name_start..i];
+
+        while i < len && matches!(value[i], b' ' | b'\t') {
+            i += 1;
+        }
+
+        let arg = if i < len && value[i] == b'=' {
+            i += 1;
+            while i < len && matches!(value[i], b' ' | b'\t') {
+                i += 1;
             }
+            if i < len && value[i] == b'"' {
+                let inner_start = i + 1;
+                i += 1;
+                let mut escaped = false;
+                while i < len {
+                    if escaped {
+                        escaped = false;
+                        i += 1;
+                        continue;
+                    }
+                    if value[i] == b'\\' {
+                        escaped = true;
+                        i += 1;
+                        continue;
+                    }
+                    if value[i] == b'"' {
+                        let slice = &value[inner_start..i];
+                        i += 1;
+                        // Advance to next comma.
+                        while i < len && value[i] != b',' {
+                            i += 1;
+                        }
+                        if !name.is_empty() {
+                            visit(name, Some(slice));
+                        }
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            let val_start = i;
+            while i < len && value[i] != b',' {
+                i += 1;
+            }
+            Some(trim_ows(&value[val_start..i]))
+        } else {
+            while i < len && value[i] != b',' {
+                i += 1;
+            }
+            None
+        };
+
+        if !name.is_empty() {
+            visit(name, arg);
         }
     }
-    false
 }
 
 /// Returns `true` if the `Content-Type` header value has media type essence `text/html`.

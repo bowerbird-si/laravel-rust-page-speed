@@ -78,24 +78,29 @@ pub fn inline_css_with_limits(html: &str, limits: &Limits) -> Result<String, Pag
                     continue;
                 }
 
-                // Single O(a) pass: find the first `style` attribute and the first `class`
-                // attribute. In HTML5, duplicate attributes after the first are ignored by the
-                // browser, so we must never promote a later duplicate `style` or `class`.
+                // Single O(a) pass: find `style` attributes and the first `class` attribute.
+                // If a tag carries duplicate `style` attributes, skip hoisting it altogether so
+                // removing the first `style` can never activate a previously ignored duplicate.
                 let mut first_style_idx: Option<usize> = None;
+                let mut has_duplicate_style = false;
                 let mut first_class_idx: Option<usize> = None;
 
                 for (a_idx, attr) in attrs.iter().enumerate() {
                     let attr_name = &html[attr.name_span.clone()];
-                    if first_style_idx.is_none() && attr_name.eq_ignore_ascii_case("style") {
-                        first_style_idx = Some(a_idx);
+                    if attr_name.eq_ignore_ascii_case("style") {
+                        if first_style_idx.is_none() {
+                            first_style_idx = Some(a_idx);
+                        } else {
+                            has_duplicate_style = true;
+                        }
                     } else if first_class_idx.is_none() && attr_name.eq_ignore_ascii_case("class") {
                         first_class_idx = Some(a_idx);
                     }
-                    if first_style_idx.is_some() && first_class_idx.is_some() {
-                        break;
-                    }
                 }
 
+                if has_duplicate_style {
+                    continue;
+                }
                 let Some(style_idx) = first_style_idx else {
                     continue;
                 };
@@ -198,14 +203,13 @@ fn splice_tag_style_and_class(
     while remove_start > tag_span.start && scanner::is_html_space(bytes[remove_start - 1]) {
         remove_start -= 1;
     }
-    // If `style` came directly after another attribute without whitespace and is followed by
-    // whitespace, keep separation between surrounding attributes intact.
+    // Keep a single space whenever deleting `style="..."` would fuse a preceding attribute (e.g.
+    // an unquoted value like `src=/img`) with either another attribute or a trailing `/>`.
     let remove_end = style_span.end;
     let style_replacement = if remove_start < style_span.start
         && remove_end < tag_span.end
         && !scanner::is_html_space(bytes[remove_end])
         && bytes[remove_end] != b'>'
-        && bytes[remove_end] != b'/'
     {
         " "
     } else {
@@ -327,12 +331,19 @@ fn is_safe_inline_css_value(css: &str) -> bool {
 
     for &b in bytes {
         if in_single {
+            if matches!(b, b'\n' | b'\r' | 0x0C) {
+                // Unescaped newline inside a CSS string produces a CSS bad-string token.
+                return false;
+            }
             if b == b'\'' {
                 in_single = false;
             }
             continue;
         }
         if in_double {
+            if matches!(b, b'\n' | b'\r' | 0x0C) {
+                return false;
+            }
             if b == b'"' {
                 in_double = false;
             }

@@ -427,15 +427,69 @@ async fn debug_metrics_and_api_middlewares_work_end_to_end() {
         })
         .create();
 
+    // Capture tracing events to verify `log_performance_metrics` emits a DEBUG `PageSpeed` event.
+    struct DebugLogCapture(Arc<std::sync::Mutex<Vec<String>>>);
+    impl tracing::Subscriber for DebugLogCapture {
+        fn enabled(&self, meta: &tracing::Metadata<'_>) -> bool {
+            meta.level() <= &tracing::Level::DEBUG
+        }
+        fn register_callsite(
+            &self,
+            meta: &'static tracing::Metadata<'static>,
+        ) -> tracing::subscriber::Interest {
+            if self.enabled(meta) {
+                tracing::subscriber::Interest::always()
+            } else {
+                tracing::subscriber::Interest::never()
+            }
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            struct MsgVisitor(String);
+            impl tracing::field::Visit for MsgVisitor {
+                fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                    if !self.0.is_empty() {
+                        self.0.push(' ');
+                    }
+                    self.0.push_str(&format!("{}={:?}", field.name(), value));
+                }
+            }
+            let mut v = MsgVisitor(String::new());
+            event.record(&mut v);
+            self.0.lock().expect("lock").push(v.0);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    let captured_logs = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let subscriber = DebugLogCapture(Arc::clone(&captured_logs));
+    let dispatch = tracing::Dispatch::new(subscriber);
+    let _guard = tracing::dispatcher::set_default(&dispatch);
+    tracing::callsite::rebuild_interest_cache();
+
     let debug_res = app.get("/debug-html").await;
     debug_res.assert_ok();
     let debug_body = debug_res.text();
     assert!(debug_body.len() < SAMPLE_HTML.len());
-    assert!(!debug_body.contains("<!-- comment -->"));
+    assert!(!debug_body.contains("<!-- meta -->"));
     assert_eq!(
         debug_res.header("content-length"),
         Some(debug_body.len().to_string().as_str())
     );
+    drop(_guard);
+    {
+        let logs = captured_logs.lock().expect("lock");
+        assert!(
+            logs.iter()
+                .any(|l| l.contains("PageSpeed") && l.contains("CollapseWhitespace")),
+            "expected PageSpeed debug metrics log, got: {logs:?}"
+        );
+    }
 
     let min_res = app.get("/api/minify").await;
     min_res.assert_ok();
@@ -610,6 +664,15 @@ async fn api_cache_enforces_isolation_rfc9111_and_preserves_security_headers() {
                             r
                         }
                     })
+                    .middleware(cache_mw.clone());
+
+                route
+                    .get("/api/vary-star", || async {
+                        let mut r = json_response(serde_json::json!({ "star": true }));
+                        r.headers_mut()
+                            .insert(header::VARY, HeaderValue::from_static("*"));
+                        r
+                    })
                     .middleware(cache_mw);
             });
         })
@@ -628,19 +691,44 @@ async fn api_cache_enforces_isolation_rfc9111_and_preserves_security_headers() {
     assert_eq!(p_other_origin.header("x-cache-status"), Some("MISS"));
     assert_ne!(p_other_origin.text(), p1.text());
 
-    // 3. Cookie or Authorization requests bypass cache completely.
+    // 3. Cookie, Authorization, and Proxy-Authorization requests bypass cache completely.
     let cookie_res = app.get("/api/public").header("Cookie", "session=secret").await;
     assert!(cookie_res.header("x-cache-status").is_none());
     let auth_res = app.get("/api/public").header("Authorization", "Bearer tok").await;
     assert!(auth_res.header("x-cache-status").is_none());
-
-    // 4. Request `Cache-Control: no-cache` bypasses cache.
-    let bypass = app
+    let proxy_auth_res = app
         .get("/api/public")
-        .header("Origin", "https://a.example")
-        .header("Cache-Control", "no-cache")
+        .header("Proxy-Authorization", "Basic abc")
         .await;
-    assert!(bypass.header("x-cache-status").is_none());
+    assert!(proxy_auth_res.header("x-cache-status").is_none());
+
+    // 4. Request `Cache-Control: no-cache`, `no-store`, and `Pragma: no-cache` bypass cache.
+    for (hdr, val) in [
+        ("Cache-Control", "no-cache"),
+        ("Cache-Control", "no-store"),
+        ("Pragma", "no-cache"),
+    ] {
+        let bypass = app
+            .get("/api/public")
+            .header("Origin", "https://a.example")
+            .header(hdr, val)
+            .await;
+        assert!(
+            bypass.header("x-cache-status").is_none(),
+            "{hdr}: {val} must bypass"
+        );
+    }
+
+    // 4b. Absent vs empty configured `Vary` header (`Accept-Language`) must use distinct cache keys.
+    let lang_absent = app.get("/api/public").header("Origin", "https://v.example").await;
+    assert_eq!(lang_absent.header("x-cache-status"), Some("MISS"));
+    let lang_empty = app
+        .get("/api/public")
+        .header("Origin", "https://v.example")
+        .header("Accept-Language", "")
+        .await;
+    assert_eq!(lang_empty.header("x-cache-status"), Some("MISS"));
+    assert_ne!(lang_absent.text(), lang_empty.text());
 
     // 5. Response with uncovered Vary, `private`, `Set-Cookie`, or 206 is never stored.
     let v1 = app.get("/api/vary-uncovered").await;
@@ -662,6 +750,11 @@ async fn api_cache_enforces_isolation_rfc9111_and_preserves_security_headers() {
     let pt2 = app.get("/api/partial").await;
     assert!(pt1.header("x-cache-status").is_none());
     assert_ne!(pt1.text(), pt2.text());
+
+    let vs1 = app.get("/api/vary-star").await;
+    let vs2 = app.get("/api/vary-star").await;
+    assert!(vs1.header("x-cache-status").is_none());
+    assert!(vs2.header("x-cache-status").is_none());
 
     // 6. Per-user mode isolates users and bypasses when CacheUserId is missing.
     #[derive(Clone, Copy)]

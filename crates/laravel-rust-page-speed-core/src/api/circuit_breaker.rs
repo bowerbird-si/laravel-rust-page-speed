@@ -3,6 +3,7 @@
 //! Port of `VinkiusLabs\LaravelPageSpeed\Middleware\ApiCircuitBreaker`.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::api::cache::now_secs;
@@ -121,11 +122,12 @@ struct CircuitEntry {
     probe_started_at_secs: Option<u64>,
 }
 
-/// Thread-safe, bounded circuit breaker store with exclusive half-open probing and generation
-/// fencing against stale completions.
+/// Thread-safe, bounded circuit breaker store with exclusive half-open probing and globally
+/// monotonic generation fencing against stale completions (including across entry eviction).
 #[derive(Clone)]
 pub struct CircuitBreaker {
     inner: Arc<Mutex<HashMap<String, CircuitEntry>>>,
+    next_generation: Arc<AtomicU64>,
     config: CircuitBreakerConfig,
 }
 
@@ -135,8 +137,13 @@ impl CircuitBreaker {
     pub fn new(config: CircuitBreakerConfig) -> Self {
         Self {
             inner: Arc::new(Mutex::new(HashMap::new())),
+            next_generation: Arc::new(AtomicU64::new(1)),
             config,
         }
+    }
+
+    fn alloc_generation(&self) -> u64 {
+        self.next_generation.fetch_add(1, Ordering::Relaxed)
     }
 
     /// Returns the default configuration of this breaker.
@@ -192,12 +199,28 @@ impl CircuitBreaker {
         let now = now_secs_override.unwrap_or_else(now_secs);
         let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(entry) = guard.get_mut(circuit_id) else {
+            // Allocate a fresh closed entry with a globally unique generation so eviction and
+            // recreation can never collide with an older admission token.
+            let generation = self.alloc_generation();
+            Self::evict_if_full(&mut guard, cfg.max_circuits, circuit_id);
+            guard.insert(
+                circuit_id.to_owned(),
+                CircuitEntry {
+                    state: CircuitState::Closed,
+                    failures: 0,
+                    opened_at_secs: None,
+                    last_touched_secs: now,
+                    generation,
+                    probe_in_flight: false,
+                    probe_started_at_secs: None,
+                },
+            );
             return CircuitSnapshot {
                 state: CircuitState::Closed,
                 failures: 0,
                 opened_at_secs: None,
                 retry_after_secs: 0,
-                generation: 0,
+                generation,
             };
         };
 
@@ -218,7 +241,7 @@ impl CircuitBreaker {
                     entry.state = CircuitState::HalfOpen;
                     entry.probe_in_flight = true;
                     entry.probe_started_at_secs = Some(now);
-                    entry.generation = entry.generation.wrapping_add(1);
+                    entry.generation = self.alloc_generation();
                     CircuitSnapshot {
                         state: CircuitState::HalfOpen,
                         failures: entry.failures,
@@ -237,14 +260,16 @@ impl CircuitBreaker {
                 }
             }
             CircuitState::HalfOpen => {
-                // Only one exclusive probe may run at a time; concurrent callers fail fast unless
-                // the previous probe exceeded `timeout_seconds` without completing.
+                // Enforce exclusive single-probe admission for every timeout (including 0):
+                // while `probe_in_flight` is true, concurrent callers fail fast unless a positive
+                // `timeout_seconds` has elapsed since the probe began.
                 let probe_started = entry.probe_started_at_secs.unwrap_or(now);
                 let probe_elapsed = now.saturating_sub(probe_started);
-                if !entry.probe_in_flight || probe_elapsed >= cfg.timeout_seconds {
+                let probe_timed_out = cfg.timeout_seconds > 0 && probe_elapsed >= cfg.timeout_seconds;
+                if !entry.probe_in_flight || probe_timed_out {
                     entry.probe_in_flight = true;
                     entry.probe_started_at_secs = Some(now);
-                    entry.generation = entry.generation.wrapping_add(1);
+                    entry.generation = self.alloc_generation();
                     CircuitSnapshot {
                         state: CircuitState::HalfOpen,
                         failures: entry.failures,
@@ -297,19 +322,13 @@ impl CircuitBreaker {
     ) {
         let now = now_secs_override.unwrap_or_else(now_secs);
         let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        Self::evict_if_full(&mut guard, cfg.max_circuits, circuit_id);
 
-        let entry = guard.entry(circuit_id.to_owned()).or_insert(CircuitEntry {
-            state: CircuitState::Closed,
-            failures: 0,
-            opened_at_secs: None,
-            last_touched_secs: now,
-            generation: 0,
-            probe_in_flight: false,
-            probe_started_at_secs: None,
-        });
+        let Some(entry) = guard.get_mut(circuit_id) else {
+            // Entry was evicted since admission; ignore stale completion.
+            return;
+        };
 
-        // Ignore completions from superseded generations.
+        // Ignore completions from superseded or recreated generations.
         if entry.generation != snapshot.generation {
             return;
         }
@@ -323,7 +342,7 @@ impl CircuitBreaker {
                     entry.opened_at_secs = Some(now);
                     entry.probe_in_flight = false;
                     entry.probe_started_at_secs = None;
-                    entry.generation = entry.generation.wrapping_add(1);
+                    entry.generation = self.alloc_generation();
                 }
             }
             CircuitState::Closed => {
@@ -334,7 +353,7 @@ impl CircuitBreaker {
                         entry.opened_at_secs = Some(now);
                         entry.probe_in_flight = false;
                         entry.probe_started_at_secs = None;
-                        entry.generation = entry.generation.wrapping_add(1);
+                        entry.generation = self.alloc_generation();
                     }
                 }
             }
@@ -370,7 +389,7 @@ impl CircuitBreaker {
                     entry.opened_at_secs = None;
                     entry.probe_in_flight = false;
                     entry.probe_started_at_secs = None;
-                    entry.generation = entry.generation.wrapping_add(1);
+                    entry.generation = self.alloc_generation();
                 }
             }
             CircuitState::Closed => {
@@ -403,7 +422,7 @@ impl CircuitBreaker {
             entry.opened_at_secs = Some(now);
             entry.probe_in_flight = false;
             entry.probe_started_at_secs = None;
-            entry.generation = entry.generation.wrapping_add(1);
+            entry.generation = self.alloc_generation();
         }
     }
 
