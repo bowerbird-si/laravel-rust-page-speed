@@ -3,20 +3,25 @@
 //! Ports of `MinifyJson`, `ApiETag`, `ApiSecurityHeaders`, `ApiResponseCompression`,
 //! `ApiPerformanceHeaders`, `ApiResponseCache`, `ApiCircuitBreaker`, and `ApiHealthCheck`.
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use laravel::axum::body::Body;
-use laravel::axum::http::{HeaderName, HeaderValue, StatusCode};
+use laravel::axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use laravel::http::{Middleware, Next, Request, Response, header};
 use laravel_rust_page_speed_core::api::cache::now_secs;
 use laravel_rust_page_speed_core::api::{
-    ApplicationInfo, CachedResponse, CircuitBreaker, CircuitSnapshot, CircuitState, EtagAlgorithm,
-    HealthChecker, ResponseCache, accepts_gzip, build_dynamic_path_tags, compress_gzip_if_smaller,
-    compute_etag, etag_matches, minify_json_with_limits, security_headers_for,
+    ApplicationInfo, CachedResponse, CircuitBreaker, CircuitBreakerConfig, CircuitSnapshot, CircuitState,
+    EtagAlgorithm, HealthChecker, ResponseCache, accepts_gzip, build_dynamic_path_tags,
+    compress_gzip_if_smaller, compute_etag, etag_matches_headers, minify_json_with_limits,
+    security_headers_for,
 };
-use laravel_rust_page_speed_core::{is_api_content_type, is_json_content_type, should_skip_path};
+use laravel_rust_page_speed_core::{
+    cache_control_directive_is_zero, cache_control_has_directive, is_api_content_type,
+    is_api_transform_eligible, is_json_content_type, should_skip_path,
+};
 
 use crate::body::{ReadOutcome, read_bounded, rebuild_response, set_content_length};
 use crate::config::current_config;
@@ -31,12 +36,20 @@ pub struct QueryCount(pub usize);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CacheUserId(pub String);
 
+/// Optional request extension supplying the logical route name for [`ApiCircuitBreaker`] when
+/// [`CircuitScope::Route`](laravel_rust_page_speed_core::api::CircuitScope::Route) is configured.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RouteName(pub String);
+
 // ---------------------------------------------------------------------------
 // MinifyJson
 // ---------------------------------------------------------------------------
 
 /// Compacts JSON responses (`application/json`, `application/vnd.api+json`) and passes invalid
 /// JSON or non-JSON responses through unchanged.
+///
+/// Preserves numeric tokens verbatim and skips responses carrying validators, digests, downloads,
+/// partial content, non-identity encodings, or `Cache-Control: no-transform`.
 ///
 /// Port of `VinkiusLabs\LaravelPageSpeed\Middleware\MinifyJson`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -52,11 +65,15 @@ impl Middleware for MinifyJson {
             return Ok(response);
         }
 
+        if !is_api_transform_eligible(response.status().as_u16(), response.headers()) {
+            return Ok(response);
+        }
+
         let is_json = response
             .headers()
             .get(header::CONTENT_TYPE)
             .is_some_and(|v| is_json_content_type(v.as_bytes()));
-        if !is_json || response.headers().contains_key(header::CONTENT_ENCODING) {
+        if !is_json {
             return Ok(response);
         }
 
@@ -88,8 +105,10 @@ impl Middleware for MinifyJson {
 // ApiETag
 // ---------------------------------------------------------------------------
 
-/// Generates ETags for 2xx GET API responses (`application/json`, `application/xml`,
+/// Generates ETags for complete 2xx GET API responses (`application/json`, `application/xml`,
 /// `application/vnd.api+json`) and answers `304 Not Modified` when `If-None-Match` matches.
+///
+/// Preserves any existing `Cache-Control` header (only setting a default policy when absent).
 ///
 /// Port of `VinkiusLabs\LaravelPageSpeed\Middleware\ApiETag`.
 #[derive(Clone, Copy, Debug, Default)]
@@ -100,19 +119,25 @@ impl Middleware for ApiETag {
         let config = current_config();
         let path = request.path().to_owned();
         let is_get = request.method().as_str().eq_ignore_ascii_case("GET");
-        let if_none_match = request
+        let if_none_match_values: Vec<String> = request
             .headers()
-            .get(header::IF_NONE_MATCH)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
+            .get_all(header::IF_NONE_MATCH)
+            .iter()
+            .filter_map(|v| v.to_str().ok().map(str::to_owned))
+            .collect();
 
         let mut response = next.run(request).await;
 
+        let status = response.status().as_u16();
         if !config.enable
             || !is_get
             || should_skip_path(&path, &config.skip)
             || !response.status().is_success()
+            || matches!(status, 204..=206)
             || response.headers().contains_key(header::ETAG)
+            || response.headers().contains_key(header::CONTENT_RANGE)
+            || response.headers().contains_key(header::TRAILER)
+            || response.headers().contains_key(header::TRANSFER_ENCODING)
         {
             return Ok(response);
         }
@@ -138,9 +163,8 @@ impl Middleware for ApiETag {
             parts.headers.insert(header::ETAG, val);
         }
 
-        if if_none_match
-            .as_deref()
-            .is_some_and(|hdr| etag_matches(hdr, &etag))
+        if !if_none_match_values.is_empty()
+            && etag_matches_headers(if_none_match_values.iter().map(String::as_str), &etag)
         {
             parts.status = StatusCode::NOT_MODIFIED;
             parts.headers.remove(header::CONTENT_LENGTH);
@@ -148,12 +172,8 @@ impl Middleware for ApiETag {
             return Ok(rebuild_response(parts, Body::empty()));
         }
 
-        let current_cc = parts
-            .headers
-            .get(header::CACHE_CONTROL)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        if current_cc.is_empty() || current_cc == "no-cache, private" {
+        // Only add a default Cache-Control policy when none was explicitly set by the application.
+        if !parts.headers.contains_key(header::CACHE_CONTROL) {
             let cc = format!("private, max-age={}, must-revalidate", config.api_etag_max_age);
             if let Ok(val) = HeaderValue::from_str(&cc) {
                 parts.headers.insert(header::CACHE_CONTROL, val);
@@ -216,6 +236,10 @@ impl Middleware for ApiSecurityHeaders {
 /// Compresses eligible API responses with gzip when accepted by the client and smaller than the
 /// original payload.
 ///
+/// Skips responses carrying validators, digests, downloads, partial content, `Set-Cookie`,
+/// `Cache-Control: no-transform`, or credentialed requests (`Authorization`, `Cookie`,
+/// `Proxy-Authorization`) unless the response explicitly carries `Cache-Control: public`.
+///
 /// Port of `VinkiusLabs\LaravelPageSpeed\Middleware\ApiResponseCompression`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ApiResponseCompression;
@@ -226,18 +250,27 @@ impl Middleware for ApiResponseCompression {
         let path = request.path().to_owned();
         let accept_encoding = request
             .headers()
-            .get(header::ACCEPT_ENCODING)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_owned();
+            .get_all(header::ACCEPT_ENCODING)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let request_has_credentials = has_credential_headers(request.headers());
 
         let mut response = next.run(request).await;
 
         if !config.enable
             || should_skip_path(&path, &config.skip)
-            || response.headers().contains_key(header::CONTENT_ENCODING)
             || !accepts_gzip(&accept_encoding)
+            || !is_api_transform_eligible(response.status().as_u16(), response.headers())
+            || response.headers().contains_key(header::SET_COOKIE)
         {
+            return Ok(response);
+        }
+
+        // BREACH defense: do not compress responses to credentialed requests unless explicitly
+        // marked `Cache-Control: public`.
+        if request_has_credentials && !header_map_has_cc_directive(response.headers(), b"public") {
             return Ok(response);
         }
 
@@ -387,8 +420,9 @@ fn generate_request_id() -> String {
 // ApiResponseCache
 // ---------------------------------------------------------------------------
 
-/// Caches eligible GET API responses in a bounded in-memory [`ResponseCache`] with dynamic path
-/// tagging and invalidation on mutating HTTP verbs (`POST`, `PUT`, `PATCH`, `DELETE`).
+/// Caches eligible `200 OK` GET API responses in a bounded in-memory [`ResponseCache`] with
+/// origin/user/variant isolation, RFC 9111 cache-policy enforcement, dynamic path tagging, and
+/// invalidation on mutating HTTP verbs (`POST`, `PUT`, `PATCH`, `DELETE`).
 ///
 /// Port of `VinkiusLabs\LaravelPageSpeed\Middleware\ApiResponseCache`.
 #[derive(Clone)]
@@ -446,12 +480,29 @@ impl Middleware for ApiResponseCache {
                 return Ok(next.run(request).await);
             }
 
-            let has_auth = request.headers().contains_key(header::AUTHORIZATION);
-            if has_auth && !cache_cfg.cache_authenticated {
+            // Respect client cache-bypass directives.
+            if request_disallows_cache(request.headers()) {
                 return Ok(next.run(request).await);
             }
 
-            let cache_key = build_cache_key(&request, &cache_cfg);
+            // Credential and per-user isolation:
+            // - Detect `Authorization`, `Cookie`, and `Proxy-Authorization`.
+            // - Never cache credentialed requests unless BOTH `cache_authenticated` AND `per_user`
+            //   are enabled and a concrete `CacheUserId` is attached.
+            // - When `per_user` is enabled, bypass caching whenever `CacheUserId` is absent so
+            //   unattributed sessions never share a common guest cache entry.
+            let has_creds = has_credential_headers(request.headers());
+            let user_id = request.extension::<CacheUserId>().map(|u| u.0.clone());
+
+            if has_creds && (!cache_cfg.cache_authenticated || !cache_cfg.per_user || user_id.is_none()) {
+                return Ok(next.run(request).await);
+            }
+            if cache_cfg.per_user && user_id.is_none() {
+                return Ok(next.run(request).await);
+            }
+
+            let is_isolated_per_user = cache_cfg.per_user && user_id.is_some();
+            let cache_key = build_cache_key(&request, &cache_cfg, user_id.as_deref());
 
             if let Some(cached) = store.get(&cache_key) {
                 if cache_cfg.track_metrics {
@@ -465,22 +516,11 @@ impl Middleware for ApiResponseCache {
             }
 
             let mut response = next.run(request).await;
-            if !response.status().is_success() {
+            if response.status() != StatusCode::OK {
                 return Ok(response);
             }
 
-            let cacheable_ct = response
-                .headers()
-                .get(header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|ct| {
-                    let essence = ct.split(';').next().unwrap_or(ct).trim();
-                    cache_cfg
-                        .cacheable_content_types
-                        .iter()
-                        .any(|allowed| allowed.eq_ignore_ascii_case(essence))
-                });
-            if !cacheable_ct {
+            if !response_is_cacheable(response.headers(), &cache_cfg, is_isolated_per_user) {
                 return Ok(response);
             }
 
@@ -492,19 +532,7 @@ impl Middleware for ApiResponseCache {
                 }
             };
 
-            let mut saved_headers = Vec::new();
-            for hdr_name in [
-                header::CONTENT_TYPE,
-                header::CONTENT_ENCODING,
-                header::ETAG,
-                header::LAST_MODIFIED,
-            ] {
-                if let Some(val) = parts.headers.get(&hdr_name)
-                    && let Ok(s) = val.to_str()
-                {
-                    saved_headers.push((hdr_name.as_str().to_owned(), s.to_owned()));
-                }
-            }
+            let saved_headers = collect_cacheable_headers(&parts.headers);
 
             store.put(
                 cache_key,
@@ -529,29 +557,197 @@ impl Middleware for ApiResponseCache {
     }
 }
 
-fn build_cache_key(request: &Request, cfg: &laravel_rust_page_speed_core::api::ApiCacheConfig) -> String {
-    let mut raw = String::new();
-    raw.push_str(request.uri().path_and_query().map_or("/", |pq| pq.as_str()));
+fn has_credential_headers(headers: &HeaderMap) -> bool {
+    headers.contains_key(header::AUTHORIZATION)
+        || headers.contains_key(header::COOKIE)
+        || headers.contains_key(header::PROXY_AUTHORIZATION)
+}
 
-    if cfg.per_user {
-        if let Some(user) = request.extension::<CacheUserId>() {
-            raw.push_str(":user:");
-            raw.push_str(&user.0);
-        } else {
-            raw.push_str(":guest");
+fn header_map_has_cc_directive(headers: &HeaderMap, directive: &[u8]) -> bool {
+    headers
+        .get_all(header::CACHE_CONTROL)
+        .iter()
+        .any(|v| cache_control_has_directive(v.as_bytes(), directive))
+}
+
+fn header_map_cc_directive_is_zero(headers: &HeaderMap, directive: &[u8]) -> bool {
+    headers
+        .get_all(header::CACHE_CONTROL)
+        .iter()
+        .any(|v| cache_control_directive_is_zero(v.as_bytes(), directive))
+}
+
+fn request_disallows_cache(headers: &HeaderMap) -> bool {
+    if header_map_has_cc_directive(headers, b"no-store")
+        || header_map_has_cc_directive(headers, b"no-cache")
+        || header_map_cc_directive_is_zero(headers, b"max-age")
+    {
+        return true;
+    }
+    headers
+        .get_all(header::PRAGMA)
+        .iter()
+        .any(|v| cache_control_has_directive(v.as_bytes(), b"no-cache"))
+}
+
+fn response_is_cacheable(
+    headers: &HeaderMap,
+    cache_cfg: &laravel_rust_page_speed_core::api::ApiCacheConfig,
+    is_isolated_per_user: bool,
+) -> bool {
+    let cacheable_ct = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| {
+            let essence = ct.split(';').next().unwrap_or(ct).trim();
+            cache_cfg
+                .cacheable_content_types
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(essence))
+        });
+    if !cacheable_ct {
+        return false;
+    }
+
+    if headers.contains_key(header::SET_COOKIE)
+        || headers.contains_key(header::WWW_AUTHENTICATE)
+        || headers.contains_key(header::CONTENT_DISPOSITION)
+        || headers.contains_key(header::CONTENT_RANGE)
+        || headers.contains_key(header::TRAILER)
+        || headers.contains_key(header::TRANSFER_ENCODING)
+    {
+        return false;
+    }
+
+    if header_map_has_cc_directive(headers, b"no-store")
+        || header_map_has_cc_directive(headers, b"no-cache")
+        || header_map_cc_directive_is_zero(headers, b"max-age")
+        || header_map_cc_directive_is_zero(headers, b"s-maxage")
+    {
+        return false;
+    }
+
+    if header_map_has_cc_directive(headers, b"private") && !is_isolated_per_user {
+        return false;
+    }
+
+    // Enforce RFC 9111 Vary semantics: reject `Vary: *` and any Vary field absent from the cache key.
+    for vary_val in headers.get_all(header::VARY) {
+        let Ok(vary_str) = vary_val.to_str() else {
+            return false;
+        };
+        for field in vary_str.split(',') {
+            let field = field.trim();
+            if field.is_empty() {
+                continue;
+            }
+            if field == "*" {
+                return false;
+            }
+            let covered = field.eq_ignore_ascii_case("host")
+                || field.eq_ignore_ascii_case("origin")
+                || cache_cfg
+                    .vary_headers
+                    .iter()
+                    .any(|h| h.eq_ignore_ascii_case(field));
+            if !covered {
+                return false;
+            }
         }
     }
 
-    for hdr in &cfg.vary_headers {
-        if let Ok(name) = HeaderName::from_bytes(hdr.as_bytes())
-            && let Some(val) = request.headers().get(&name)
-            && let Ok(s) = val.to_str()
+    true
+}
+
+fn collect_cacheable_headers(headers: &HeaderMap) -> Vec<(String, String)> {
+    const HOP_BY_HOP_OR_TRANSIENT: [&str; 13] = [
+        "set-cookie",
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailers",
+        "transfer-encoding",
+        "upgrade",
+        "content-length",
+        "age",
+        "x-cache-status",
+        "x-cache-time",
+    ];
+
+    let mut saved = Vec::new();
+    for (name, value) in headers {
+        let lower = name.as_str();
+        if HOP_BY_HOP_OR_TRANSIENT
+            .iter()
+            .any(|skip| lower.eq_ignore_ascii_case(skip))
         {
-            raw.push(':');
-            raw.push_str(hdr);
-            raw.push(':');
-            raw.push_str(s);
+            continue;
         }
+        if let Ok(s) = value.to_str() {
+            saved.push((lower.to_owned(), s.to_owned()));
+        }
+    }
+    saved
+}
+
+fn push_framed_field(out: &mut String, label: &str, value: &str) {
+    let _ = write!(out, "{}:{}:{};", label, value.len(), value);
+}
+
+fn build_cache_key(
+    request: &Request,
+    cfg: &laravel_rust_page_speed_core::api::ApiCacheConfig,
+    user_id: Option<&str>,
+) -> String {
+    let mut raw = String::new();
+    push_framed_field(
+        &mut raw,
+        "scheme",
+        if request.is_secure() { "https" } else { "http" },
+    );
+
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| request.uri().authority().map(|a| a.as_str()))
+        .unwrap_or("");
+    push_framed_field(&mut raw, "host", host);
+
+    let origin = request
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    push_framed_field(&mut raw, "origin", origin);
+
+    push_framed_field(
+        &mut raw,
+        "uri",
+        request.uri().path_and_query().map_or("/", |pq| pq.as_str()),
+    );
+
+    if let Some(uid) = user_id {
+        push_framed_field(&mut raw, "user", uid);
+    }
+
+    for hdr in &cfg.vary_headers {
+        let lower = hdr.to_ascii_lowercase();
+        let joined = HeaderName::from_bytes(lower.as_bytes())
+            .ok()
+            .map(|name| {
+                request
+                    .headers()
+                    .get_all(&name)
+                    .iter()
+                    .filter_map(|v| v.to_str().ok())
+                    .collect::<Vec<_>>()
+                    .join("\0")
+            })
+            .unwrap_or_default();
+        push_framed_field(&mut raw, &format!("hdr:{lower}"), &joined);
     }
 
     let hash = compute_etag(raw.as_bytes(), EtagAlgorithm::Sha256);
@@ -565,7 +761,7 @@ fn response_from_cache(cached: CachedResponse) -> Response {
 
     for (k, v) in &cached.headers {
         if let (Ok(name), Ok(val)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(v)) {
-            http_res.headers_mut().insert(name, val);
+            http_res.headers_mut().append(name, val);
         }
     }
 
@@ -595,19 +791,42 @@ pub type FallbackBuilder = Arc<dyn Fn(&CircuitSnapshot) -> serde_json::Value + S
 
 /// Circuit breaker middleware protecting API endpoints from cascading failures.
 ///
+/// Construct via [`ApiCircuitBreaker::default`] / [`ApiCircuitBreaker::from_config`] to read
+/// thresholds and scope dynamically from [`PageSpeedConfig`](crate::PageSpeedConfig), or via
+/// [`ApiCircuitBreaker::new`] to supply an explicit [`CircuitBreaker`] instance and config.
+///
 /// Port of `VinkiusLabs\LaravelPageSpeed\Middleware\ApiCircuitBreaker`.
 #[derive(Clone)]
 pub struct ApiCircuitBreaker {
     breaker: CircuitBreaker,
+    use_app_config: bool,
     fallback: Option<FallbackBuilder>,
 }
 
+impl Default for ApiCircuitBreaker {
+    fn default() -> Self {
+        Self::from_config()
+    }
+}
+
 impl ApiCircuitBreaker {
-    /// Creates an [`ApiCircuitBreaker`] backed by `breaker`.
+    /// Creates an [`ApiCircuitBreaker`] backed by `breaker` using `breaker`'s own configuration.
     #[must_use]
     pub fn new(breaker: CircuitBreaker) -> Self {
         Self {
             breaker,
+            use_app_config: false,
+            fallback: None,
+        }
+    }
+
+    /// Creates an [`ApiCircuitBreaker`] whose thresholds, scope, timeout, and fallback status
+    /// follow the active [`PageSpeedConfig`](crate::PageSpeedConfig).
+    #[must_use]
+    pub fn from_config() -> Self {
+        Self {
+            breaker: CircuitBreaker::new(CircuitBreakerConfig::default()),
+            use_app_config: true,
             fallback: None,
         }
     }
@@ -629,20 +848,49 @@ impl ApiCircuitBreaker {
     }
 }
 
+struct HalfOpenProbeGuard<'a> {
+    breaker: &'a CircuitBreaker,
+    circuit_id: &'a str,
+    snapshot: &'a CircuitSnapshot,
+    completed: bool,
+}
+
+impl Drop for HalfOpenProbeGuard<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.breaker
+                .release_abandoned_probe(self.circuit_id, self.snapshot, None);
+        }
+    }
+}
+
 impl Middleware for ApiCircuitBreaker {
     fn handle(&self, request: Request, next: Next) -> impl Future<Output = laravel::Result<Response>> + Send {
         let breaker = self.breaker.clone();
+        let use_app_config = self.use_app_config;
         let fallback = self.fallback.clone();
         async move {
             let config = current_config();
-            if !config.enable || (!breaker.config().enabled && !config.api_circuit_breaker_enabled) {
+            let effective_cfg = if use_app_config {
+                config.circuit_breaker_config()
+            } else {
+                breaker.config().clone()
+            };
+
+            if !config.enable || (!effective_cfg.enabled && !config.api_circuit_breaker_enabled) {
                 return Ok(next.run(request).await);
             }
 
             let method = request.method().as_str().to_owned();
             let path = request.path().to_owned();
-            let circuit_id = breaker.circuit_id(&method, &path, None);
-            let snapshot = breaker.evaluate(&circuit_id, None);
+            let route_name = request.extension::<RouteName>().map(|r| r.0.clone());
+            let circuit_id = CircuitBreaker::circuit_id_for_scope(
+                effective_cfg.scope,
+                &method,
+                &path,
+                route_name.as_deref(),
+            );
+            let snapshot = breaker.evaluate_with_config(&circuit_id, &effective_cfg, None);
 
             if snapshot.state == CircuitState::Open {
                 let payload = match &fallback {
@@ -650,7 +898,7 @@ impl Middleware for ApiCircuitBreaker {
                     None => breaker.fallback_json(&snapshot),
                 };
                 let body = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_owned());
-                let status = StatusCode::from_u16(breaker.config().fallback_status_code)
+                let status = StatusCode::from_u16(effective_cfg.fallback_status_code)
                     .unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
                 let mut http_res = laravel::axum::http::Response::new(Body::from(body));
                 *http_res.status_mut() = status;
@@ -667,16 +915,23 @@ impl Middleware for ApiCircuitBreaker {
                 return Ok(Response::from_http(http_res));
             }
 
-            let was_half_open = snapshot.state == CircuitState::HalfOpen;
+            let mut probe_guard = HalfOpenProbeGuard {
+                breaker: &breaker,
+                circuit_id: &circuit_id,
+                snapshot: &snapshot,
+                completed: false,
+            };
+
             let started = Instant::now();
             let mut response = next.run(request).await;
             let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
-            if breaker.is_failure(response.status().as_u16(), elapsed_ms) {
-                breaker.record_failure(&circuit_id, was_half_open, None);
+            if CircuitBreaker::is_failure_for_config(&effective_cfg, response.status().as_u16(), elapsed_ms) {
+                breaker.record_failure_with_config(&circuit_id, &snapshot, &effective_cfg, None);
             } else {
-                breaker.record_success(&circuit_id, was_half_open, None);
+                breaker.record_success(&circuit_id, &snapshot, None);
             }
+            probe_guard.completed = true;
 
             response.headers_mut().insert(
                 HeaderName::from_static("x-circuit-breaker-state"),
@@ -699,6 +954,9 @@ impl Middleware for ApiCircuitBreaker {
 
 /// Intercepts the configured health check endpoint (default `/health`) and serves a JSON health
 /// report with HTTP `200` (healthy) or `503` (unhealthy).
+///
+/// Matches PHP's `ApiHealthCheck`, which intercepts its configured endpoint independently of
+/// `PageSpeedConfig::enable`.
 ///
 /// Port of `VinkiusLabs\LaravelPageSpeed\Middleware\ApiHealthCheck`.
 #[derive(Clone)]

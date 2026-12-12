@@ -14,6 +14,10 @@ pub(crate) enum RawTextKind {
     Title,
     Xmp,
     Plaintext,
+    Iframe,
+    Noembed,
+    Noframes,
+    Noscript,
 }
 
 impl RawTextKind {
@@ -30,6 +34,14 @@ impl RawTextKind {
             Some(Self::Xmp)
         } else if name.eq_ignore_ascii_case("plaintext") {
             Some(Self::Plaintext)
+        } else if name.eq_ignore_ascii_case("iframe") {
+            Some(Self::Iframe)
+        } else if name.eq_ignore_ascii_case("noembed") {
+            Some(Self::Noembed)
+        } else if name.eq_ignore_ascii_case("noframes") {
+            Some(Self::Noframes)
+        } else if name.eq_ignore_ascii_case("noscript") {
+            Some(Self::Noscript)
         } else {
             None
         }
@@ -43,6 +55,10 @@ impl RawTextKind {
             Self::Title => Some("title"),
             Self::Xmp => Some("xmp"),
             Self::Plaintext => None,
+            Self::Iframe => Some("iframe"),
+            Self::Noembed => Some("noembed"),
+            Self::Noframes => Some("noframes"),
+            Self::Noscript => Some("noscript"),
         }
     }
 }
@@ -191,9 +207,10 @@ fn try_scan_comment(bytes: &[u8], start: usize, tokens: &mut Vec<Token>) -> Opti
         return Some(start + 6);
     }
 
+    // HTML5 closes comments at either `-->` or `--!>` (comment end bang state).
     let search_start = start + 4;
-    let end = find_bytes(&bytes[search_start..], b"-->")
-        .map(|rel| search_start + rel + 3)
+    let end = find_comment_end(&bytes[search_start..])
+        .map(|rel_end| search_start + rel_end)
         .unwrap_or(len);
 
     let slice = &bytes[start..end];
@@ -204,6 +221,24 @@ fn try_scan_comment(bytes: &[u8], start: usize, tokens: &mut Vec<Token>) -> Opti
         is_conditional,
     });
     Some(end)
+}
+
+/// Finds the end offset (exclusive) of the first `-->` or `--!>` in `haystack`.
+fn find_comment_end(haystack: &[u8]) -> Option<usize> {
+    let len = haystack.len();
+    let mut i = 0;
+    while i + 2 < len {
+        if haystack[i] == b'-' && haystack[i + 1] == b'-' {
+            if haystack[i + 2] == b'>' {
+                return Some(i + 3);
+            }
+            if haystack[i + 2] == b'!' && haystack.get(i + 3) == Some(&b'>') {
+                return Some(i + 4);
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 fn is_ie_conditional_comment(comment: &[u8]) -> bool {
@@ -250,15 +285,15 @@ fn try_scan_end_tag(bytes: &[u8], start: usize, tokens: &mut Vec<Token>) -> Opti
         j += 1;
     }
     let name_end = j;
-    // Skip until `>`; an unterminated end tag consumes to EOF as text (O(n), matches HTML5).
-    while j < bytes.len() && bytes[j] != b'>' {
-        j += 1;
-    }
-    if j >= bytes.len() {
+
+    // HTML5 end tags share the same attribute-scanning states as start tags (so `>` inside quoted
+    // end-tag attribute values does not prematurely close the end tag).
+    let Some((end, _self_closing)) = scan_tag_attributes(bytes, j, None) else {
+        // Unterminated end tag consumes to EOF as text (O(n), matches HTML5).
         push_or_merge_text(tokens, start..bytes.len());
         return Some(bytes.len());
-    }
-    let end = j + 1;
+    };
+
     tokens.push(Token::EndTag {
         span: start..end,
         name_span: name_start..name_end,
@@ -291,183 +326,172 @@ fn try_scan_start_tag(
     }
 
     let mut attrs = Vec::new();
-    let mut self_closing = false;
+    let Some((end, self_closing)) = scan_tag_attributes(bytes, j, Some(&mut attrs)) else {
+        // Unterminated tag reaches EOF; treat whole tail as text (O(n), no backtracking).
+        push_or_merge_text(tokens, start..len);
+        return Some((len, None));
+    };
+
+    // In HTML5, rawtext/RCDATA elements (`<script>`, `<style>`, `<textarea>`, `<title>`, `<xmp>`,
+    // `<plaintext>`, `<iframe>`, `<noembed>`, `<noframes>`, `<noscript>`) are NOT self-closing in
+    // HTML content even if a trailing `/` is written (`<script/>` still enters script data state).
+    let raw_kind = RawTextKind::from_tag_name(&input[name_start..name_end]);
+
+    tokens.push(Token::StartTag {
+        span: start..end,
+        name_span: name_start..name_end,
+        attrs,
+        self_closing,
+    });
+    Some((end, raw_kind))
+}
+
+/// Scans HTML5 tag attributes starting at `j` (just after the tag name) until the closing `>`.
+///
+/// Returns `Some((end_after_gt, self_closing))` or `None` if EOF is reached before `>`.
+fn scan_tag_attributes(
+    bytes: &[u8],
+    mut j: usize,
+    mut attrs: Option<&mut Vec<Attr>>,
+) -> Option<(usize, bool)> {
+    let len = bytes.len();
 
     while j < len {
         while j < len && is_html_space(bytes[j]) {
             j += 1;
         }
         if j >= len {
-            push_or_merge_text(tokens, start..len);
-            return Some((len, None));
+            return None;
         }
+
         if bytes[j] == b'>' {
-            let end = j + 1;
-            let raw_kind = if self_closing {
-                None
-            } else {
-                RawTextKind::from_tag_name(&input[name_start..name_end])
-            };
-            tokens.push(Token::StartTag {
-                span: start..end,
-                name_span: name_start..name_end,
-                attrs,
-                self_closing,
-            });
-            return Some((end, raw_kind));
+            return Some((j + 1, false));
         }
+
         if bytes[j] == b'/' {
             if bytes.get(j + 1) == Some(&b'>') {
-                self_closing = true;
-                j += 1;
-                continue;
+                return Some((j + 2, true));
             }
-            // Stray `/` inside tag: skip and continue
+            // Stray `/` in before-attribute-name state (HTML5 self-closing state fallback).
             j += 1;
             continue;
         }
 
-        // Parse attribute name
+        // HTML5 before-attribute-name state: a leading `=` starts a new attribute whose name
+        // begins with `=` (e.g. `=style="color:red"` is named `=style`, not `style`).
         let attr_name_start = j;
-        while j < len
-            && !is_html_space(bytes[j])
-            && bytes[j] != b'='
-            && bytes[j] != b'>'
-            && !(bytes[j] == b'/' && bytes.get(j + 1) == Some(&b'>'))
+        if bytes[j] == b'=' {
+            j += 1;
+        }
+        // HTML5 attribute-name state: terminates at whitespace, `/`, `>`, or `=`.
+        while j < len && !is_html_space(bytes[j]) && bytes[j] != b'=' && bytes[j] != b'>' && bytes[j] != b'/'
         {
             j += 1;
         }
         let attr_name_end = j;
-        if attr_name_end == attr_name_start {
+
+        // Skip whitespace after attribute name
+        let after_name = j;
+        while j < len && is_html_space(bytes[j]) {
             j += 1;
-            continue;
         }
 
-        let mut after_name = j;
-        while after_name < len && is_html_space(bytes[after_name]) {
-            after_name += 1;
-        }
+        if j < len && bytes[j] == b'=' {
+            j += 1;
+            while j < len && is_html_space(bytes[j]) {
+                j += 1;
+            }
+            if j >= len {
+                return None;
+            }
+            if bytes[j] == b'>' {
+                // `<tag attr=>` (HTML5 before-attribute-value `>` parse error: empty value + emit).
+                if let Some(list) = attrs.as_deref_mut() {
+                    list.push(Attr {
+                        span: attr_name_start..j,
+                        name_span: attr_name_start..attr_name_end,
+                        value: Some(AttrValue {
+                            raw_span: j..j,
+                            value_span: j..j,
+                            quote: Quote::Unquoted,
+                        }),
+                    });
+                }
+                return Some((j + 1, false));
+            }
 
-        let (attr_end, value) = if bytes.get(after_name) == Some(&b'=') {
-            let mut v = after_name + 1;
-            while v < len && is_html_space(bytes[v]) {
-                v += 1;
-            }
-            if v >= len {
-                push_or_merge_text(tokens, start..len);
-                return Some((len, None));
-            }
-            match bytes[v] {
-                b'"' => {
-                    let raw_start = v;
-                    let val_start = v + 1;
-                    let close = bytes[val_start..]
-                        .iter()
-                        .position(|&b| b == b'"')
-                        .map(|rel| val_start + rel);
-                    let Some(val_end) = close else {
-                        push_or_merge_text(tokens, start..len);
-                        return Some((len, None));
-                    };
-                    let raw_end = val_end + 1;
-                    j = raw_end;
-                    (
-                        raw_end,
-                        Some(AttrValue {
-                            raw_span: raw_start..raw_end,
-                            value_span: val_start..val_end,
-                            quote: Quote::Double,
-                        }),
-                    )
+            let val_start = j;
+            let (raw_span, value_span, quote, next_j) = if bytes[j] == b'"' || bytes[j] == b'\'' {
+                let q_byte = bytes[j];
+                let quote = if q_byte == b'"' {
+                    Quote::Double
+                } else {
+                    Quote::Single
+                };
+                let inner_start = j + 1;
+                let mut v = inner_start;
+                while v < len && bytes[v] != q_byte {
+                    v += 1;
                 }
-                b'\'' => {
-                    let raw_start = v;
-                    let val_start = v + 1;
-                    let close = bytes[val_start..]
-                        .iter()
-                        .position(|&b| b == b'\'')
-                        .map(|rel| val_start + rel);
-                    let Some(val_end) = close else {
-                        push_or_merge_text(tokens, start..len);
-                        return Some((len, None));
-                    };
-                    let raw_end = val_end + 1;
-                    j = raw_end;
-                    (
-                        raw_end,
-                        Some(AttrValue {
-                            raw_span: raw_start..raw_end,
-                            value_span: val_start..val_end,
-                            quote: Quote::Single,
-                        }),
-                    )
+                if v >= len {
+                    return None;
                 }
-                b'>' => {
-                    j = v;
-                    (
-                        v,
-                        Some(AttrValue {
-                            raw_span: v..v,
-                            value_span: v..v,
-                            quote: Quote::Unquoted,
-                        }),
-                    )
+                (val_start..v + 1, inner_start..v, quote, v + 1)
+            } else {
+                // HTML5 attribute value (unquoted) state: terminates ONLY at whitespace or `>`.
+                // `/` is part of the unquoted value (e.g. `<img src=https://example.com/>` has
+                // value `https://example.com/` and is NOT self-closing).
+                let mut v = j;
+                while v < len && !is_html_space(bytes[v]) && bytes[v] != b'>' {
+                    v += 1;
                 }
-                _ => {
-                    let val_start = v;
-                    while v < len && !is_html_space(bytes[v]) && bytes[v] != b'>' {
-                        v += 1;
-                    }
-                    // If the attribute ends with `/>`, leave `/` for tag closing
-                    if v > val_start && bytes[v - 1] == b'/' && bytes.get(v) == Some(&b'>') {
-                        v -= 1;
-                    }
-                    let val_end = v;
-                    j = val_end;
-                    (
-                        val_end,
-                        Some(AttrValue {
-                            raw_span: val_start..val_end,
-                            value_span: val_start..val_end,
-                            quote: Quote::Unquoted,
-                        }),
-                    )
-                }
+                (val_start..v, val_start..v, Quote::Unquoted, v)
+            };
+
+            j = next_j;
+            if let Some(list) = attrs.as_deref_mut() {
+                list.push(Attr {
+                    span: attr_name_start..raw_span.end,
+                    name_span: attr_name_start..attr_name_end,
+                    value: Some(AttrValue {
+                        raw_span,
+                        value_span,
+                        quote,
+                    }),
+                });
             }
         } else {
-            (attr_name_end, None)
-        };
-
-        attrs.push(Attr {
-            span: attr_name_start..attr_end,
-            name_span: attr_name_start..attr_name_end,
-            value,
-        });
+            // Boolean attribute without `=`
+            if let Some(list) = attrs.as_deref_mut() {
+                list.push(Attr {
+                    span: attr_name_start..after_name,
+                    name_span: attr_name_start..attr_name_end,
+                    value: None,
+                });
+            }
+        }
     }
 
-    push_or_merge_text(tokens, start..len);
-    Some((len, None))
+    None
 }
 
 fn scan_rawtext(bytes: &[u8], start: usize, kind: RawTextKind, tokens: &mut Vec<Token>) -> usize {
     let len = bytes.len();
     let Some(close_name) = kind.closing_tag_name() else {
-        // `<plaintext>` consumes the remainder of the document.
-        if start < len {
-            tokens.push(Token::RawText {
-                kind,
-                content_span: start..len,
-            });
-        }
+        // `<plaintext>` runs to EOF in HTML5.
+        tokens.push(Token::RawText {
+            kind,
+            content_span: start..len,
+        });
         return len;
     };
 
     let close_bytes = close_name.as_bytes();
     let mut i = start;
-    while i < len {
+
+    while i + 2 + close_bytes.len() <= len {
         if bytes[i] == b'<'
-            && bytes.get(i + 1) == Some(&b'/')
-            && i + 2 + close_bytes.len() <= len
+            && bytes[i + 1] == b'/'
             && bytes[i + 2..i + 2 + close_bytes.len()].eq_ignore_ascii_case(close_bytes)
         {
             let after = i + 2 + close_bytes.len();
@@ -496,11 +520,4 @@ fn is_tag_name_char(b: u8) -> bool {
 
 pub(crate) fn is_html_space(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0C)
-}
-
-fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() {
-        return Some(0);
-    }
-    haystack.windows(needle.len()).position(|w| w == needle)
 }

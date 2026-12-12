@@ -65,12 +65,13 @@ tests = [
 
 [[ability]]
 id = "html.inline_css.safety"
-upstream = "InlineCss deterministic per-call class numbering, missing </head> guard, and CSS value validation"
+upstream = "InlineCss deterministic per-call class numbering, missing </head> guard, CSS value validation, and CSP/foreign-content guards"
 status = "diverged"
 core = false
-reason = "This port uses deterministic per-call class IDs (starting past any existing page_speed_N token in the document), leaves HTML unchanged when </head> is absent, and leaves an inline style attribute in place if its value contains CSS structural characters or closing tags."
+reason = "This port uses deterministic per-call class IDs (starting past any existing page_speed_N token), splices attributes in place without rebuilding unrelated attributes or promoting duplicate classes, skips foreign <svg>/<math> subtrees, leaves HTML unchanged when </head> is absent or when CSP distinguishes style-src-attr from style-src-elem, and leaves an inline style attribute in place if its value contains CSS structural characters, comments, entities, escapes, or closing tags."
 tests = [
-  "crates/laravel-rust-page-speed-core/tests/security_and_edge_cases.rs::inline_css_blocks_style_breakout_and_missing_head",
+  "crates/laravel-rust-page-speed-core/tests/security_and_edge_cases.rs::inline_css_guards_values_classes_foreign_subtrees_and_head",
+  "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::api_guards_etag_policy_circuit_config_route_scope_slow_perf_and_csp_work",
 ]
 
 [[ability]]
@@ -154,12 +155,13 @@ tests = [
 
 [[ability]]
 id = "html.remove_comments.safety"
-upstream = "RemoveComments boundary preservation, CSS string/URL protection, and non-JS <script> preservation"
+upstream = "RemoveComments boundary preservation, CSS token/string protection, JS ASI line-terminator preservation, and non-JS <script> preservation"
 status = "diverged"
 core = false
-reason = "This port skips non-JavaScript <script> types (such as application/ld+json), never strips // inside <style>, preserves identifier/operator separators in JS, and keeps a boundary when removing a comment would join adjacent text into HTML or closing-tag markup."
+reason = "This port skips non-JavaScript <script> types (such as application/ld+json), never strips // inside <style>, preserves CSS token boundaries and JS ASI line terminators (including U+2028/U+2029), runs in linear time without per-comment lookahead, and keeps a boundary when removing a comment would join adjacent text into HTML or closing-tag markup."
 tests = [
-  "crates/laravel-rust-page-speed-core/tests/security_and_edge_cases.rs::remove_comments_never_turns_inert_text_into_markup_or_breaks_css_js",
+  "crates/laravel-rust-page-speed-core/tests/security_and_edge_cases.rs::remove_comments_preserves_markup_css_tokens_and_js_asi",
+  "crates/laravel-rust-page-speed-core/tests/security_and_edge_cases.rs::skip_path_and_adversarial_inputs_scale_linearly",
 ]
 
 [[ability]]
@@ -241,12 +243,13 @@ tests = [
 
 [[ability]]
 id = "html.collapse_whitespace.rawtext_safety"
-upstream = "CollapseWhitespace preserves <script>, <style>, <xmp>, <plaintext>, and attribute whitespace without placeholder strings"
+upstream = "CollapseWhitespace preserves <script>, <style>, <xmp>, <plaintext>, and attribute whitespace with a single-pass scanner"
 status = "diverged"
 core = false
-reason = "This port uses a single-pass lexical HTML scanner with no string-placeholder substitution and preserves whitespace inside <script>, <style>, <xmp>, <plaintext>, and all HTML attributes so JavaScript automatic semicolon insertion and literal content cannot break."
+reason = "This port uses a single-pass lexical HTML scanner and preserves whitespace verbatim inside <pre>, <code>, <textarea>, <xmp>, <plaintext>, <script>, <style>, <iframe>, <noembed>, <noframes>, <noscript>, and all HTML attributes."
 tests = [
-  "crates/laravel-rust-page-speed-core/tests/security_and_edge_cases.rs::collapse_whitespace_preserves_rawtext_and_has_no_placeholder_injection",
+  "crates/laravel-rust-page-speed-core/tests/security_and_edge_cases.rs::collapse_whitespace_preserves_formatted_and_rawtext_elements",
+  "crates/laravel-rust-page-speed-core/tests/security_and_edge_cases.rs::html5_scanner_alignment_protects_rawtext_end_tags_and_attributes",
 ]
 
 [[ability]]
@@ -323,11 +326,13 @@ tests = [
 [[ability]]
 id = "middleware.response_guards"
 upstream = "PageSpeed::shouldProcessPageSpeed() and HTML Content-Type check (skip streamed, binary, and non-HTML)"
-status = "covered"
+status = "diverged"
 core = true
+reason = "This port matches PHP's skip rules for non-HTML, streamed, and binary responses, and adds stricter HTTP integrity guards: it requires an explicit text/html Content-Type (skipping absent Content-Type), and skips responses with Cache-Control: no-transform, pre-computed validators/digests, non-identity Content-Encoding, or CSP header/meta inline hashes."
 tests = [
   "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::skips_routes_non_html_downloads_streams_opt_out_and_updates_content_length",
   "crates/laravel-rust-page-speed-core/tests/conformance.rs::response_guards_match_php_fixtures",
+  "crates/laravel-rust-page-speed-core/tests/security_and_edge_cases.rs::html_and_api_eligibility_and_csp_guards_work",
   "conformance/fixtures/skip-and-guards.json#guard-html-with-charset",
   "conformance/fixtures/skip-and-guards.json#guard-json-skipped",
   "conformance/fixtures/skip-and-guards.json#guard-streamed-skipped",
@@ -363,6 +368,16 @@ tests = [
   "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::provider_registers_config_defaults_and_enable_flag_controls_processing",
 ]
 
+[[ability]]
+id = "provider.publish_config"
+upstream = "ServiceProvider::boot() publishes config/laravel-page-speed.php via vendor:publish"
+status = "diverged"
+core = false
+reason = "Laravel for Rust packages use typed Config Section structs (`PageSpeedConfig`) populated from environment variables and programmatic `with_config` overrides via `ServiceProvider::config()` rather than publishing a PHP array file."
+tests = [
+  "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::provider_registers_config_defaults_and_enable_flag_controls_processing",
+]
+
 # ---------------------------------------------------------------------------
 # API middlewares
 # ---------------------------------------------------------------------------
@@ -370,11 +385,13 @@ tests = [
 [[ability]]
 id = "api.minify_json"
 upstream = "MinifyJson compacts JSON responses and leaves invalid JSON untouched"
-status = "covered"
+status = "diverged"
 core = false
+reason = "PHP v4.4.4's MinifyJson raises a runtime error on valid JSON in PHP 8 fixtures due to an undefined constant. This port validates JSON strictly, compacts whitespace without altering numeric tokens or slashes, leaves invalid JSON untouched, and skips responses with validators, digests, downloads, or Cache-Control: no-transform."
 tests = [
   "crates/laravel-rust-page-speed-core/tests/conformance.rs::minify_json_matches_expected_behavior",
   "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::debug_metrics_and_api_middlewares_work_end_to_end",
+  "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::api_guards_etag_policy_circuit_config_route_scope_slow_perf_and_csp_work",
   "conformance/fixtures/api-middlewares.json#minify-json-pretty",
   "conformance/fixtures/api-middlewares.json#minify-json-invalid-passthrough",
 ]
@@ -382,11 +399,13 @@ tests = [
 [[ability]]
 id = "api.etag"
 upstream = "ApiETag generates MD5/SHA1/SHA256 ETags, returns 304 on If-None-Match, and sets Cache-Control"
-status = "covered"
+status = "diverged"
 core = false
+reason = "This port matches PHP's ETag digests and 304 responses while parsing quoted If-None-Match lists across all header fields per RFC 9110 and preserving any explicit Cache-Control header (including `no-cache, private`) instead of replacing it."
 tests = [
   "crates/laravel-rust-page-speed-core/tests/conformance.rs::api_etag_matches_php_fixtures",
   "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::debug_metrics_and_api_middlewares_work_end_to_end",
+  "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::api_guards_etag_policy_circuit_config_route_scope_slow_perf_and_csp_work",
   "conformance/fixtures/api-middlewares.json#api-etag-md5",
   "conformance/fixtures/api-middlewares.json#api-etag-sha256",
   "conformance/fixtures/api-middlewares.json#api-etag-304-match",
@@ -432,6 +451,7 @@ status = "covered"
 core = false
 tests = [
   "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::debug_metrics_and_api_middlewares_work_end_to_end",
+  "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::api_guards_etag_policy_circuit_config_route_scope_slow_perf_and_csp_work",
 ]
 
 [[ability]]
@@ -439,7 +459,7 @@ id = "api.performance_headers.runtime_metrics"
 upstream = "ApiPerformanceHeaders PHP memory_get_peak_usage() and DB::enableQueryLog() headers"
 status = "diverged"
 core = false
-reason = "Async Rust servers share one process allocator across concurrent requests and Laravel for Rust 0.3 does not expose a global DB query log; callers may attach an optional QueryCount request extension when they track queries."
+reason = "Async Rust servers share one process allocator across concurrent requests and Laravel for Rust 0.3 does not expose a global DB query log; callers may attach an optional QueryCount response extension when they track queries."
 
 [[ability]]
 id = "api.response_cache"
@@ -449,19 +469,32 @@ core = false
 tests = [
   "crates/laravel-rust-page-speed-core/tests/conformance.rs::api_cache_tags_match_php_fixtures",
   "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::debug_metrics_and_api_middlewares_work_end_to_end",
+  "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::api_cache_enforces_isolation_rfc9111_and_preserves_security_headers",
   "conformance/fixtures/api-middlewares.json#api-cache-tags-numeric-id",
   "conformance/fixtures/api-middlewares.json#api-cache-tags-uuid",
   "conformance/fixtures/api-middlewares.json#api-cache-tags-ulid",
 ]
 
 [[ability]]
+id = "api.response_cache.backend_and_route_rules"
+upstream = "ApiResponseCache external Laravel cache store selection (store/redis) and per-route TTL/tag maps"
+status = "diverged"
+core = false
+reason = "This port provides a bounded, RFC 9111-aware in-memory ResponseCache with dynamic path tagging, origin/user/variant isolation, and full tag-index cleanup; external Redis/file cache store selection and per-route TTL/tag maps are not part of v0.1."
+tests = [
+  "crates/laravel-rust-page-speed-core/tests/security_and_edge_cases.rs::api_etag_cache_circuit_breaker_and_health_behavior",
+  "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::api_cache_enforces_isolation_rfc9111_and_preserves_security_headers",
+]
+
+[[ability]]
 id = "api.circuit_breaker"
-upstream = "ApiCircuitBreaker closed/open/half-open state machine with failure/slow thresholds, scope, and 503 fallback"
+upstream = "ApiCircuitBreaker closed/open/half-open state machine with failure/slow thresholds, scope (endpoint/route/path), and 503 fallback"
 status = "covered"
 core = false
 tests = [
   "crates/laravel-rust-page-speed-core/tests/security_and_edge_cases.rs::api_etag_cache_circuit_breaker_and_health_behavior",
   "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::debug_metrics_and_api_middlewares_work_end_to_end",
+  "crates/laravel-rust-page-speed/tests/laravel_middleware.rs::api_guards_etag_policy_circuit_config_route_scope_slow_perf_and_csp_work",
 ]
 
 [[ability]]
@@ -476,7 +509,7 @@ tests = [
 
 [[ability]]
 id = "api.health_check.php_probes"
-upstream = "ApiHealthCheck PHP runtime probes (ini_get memory_limit, PHP_VERSION, implicit global DB/Queue facades)"
+upstream = "ApiHealthCheck PHP probe config toggles, latency thresholds, and runtime fields (memory_limit, PHP_VERSION, Laravel version, DB/Cache/Queue/Disk probes)"
 status = "diverged"
 core = false
-reason = "Laravel for Rust 0.3 has no PHP memory_limit or implicit global DB/Queue facades; ApiHealthCheck accepts explicit pluggable HealthProbe closures instead."
+reason = "Laravel for Rust 0.3 has no PHP memory_limit, PHP_VERSION, or implicit global DB/Cache/Queue facades; ApiHealthCheck accepts explicit pluggable HealthProbe closures and ApplicationInfo metadata instead of built-in PHP runtime probes and per-probe config keys."

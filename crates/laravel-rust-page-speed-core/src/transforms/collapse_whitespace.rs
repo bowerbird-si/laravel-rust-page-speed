@@ -38,14 +38,11 @@ pub fn collapse_whitespace_with_limits(html: &str, limits: &Limits) -> Result<St
 
     for tok in &tokens {
         match tok {
-            Token::StartTag {
-                span,
-                name_span,
-                self_closing,
-                ..
-            } => {
+            Token::StartTag { span, name_span, .. } => {
+                // HTML5 ignores trailing `/` on non-void elements like `<pre/>`, so enter
+                // preservation regardless of the syntactic self-closing flag.
                 let tag = &without_comments[name_span.clone()];
-                if !*self_closing && is_whitespace_preserved_tag(tag) {
+                if is_whitespace_preserved_tag(tag) {
                     preserve_depth = preserve_depth.saturating_add(1);
                 }
                 out.push_str(&without_comments[span.clone()]);

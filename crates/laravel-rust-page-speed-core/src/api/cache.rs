@@ -240,6 +240,26 @@ pub struct CacheMetrics {
 struct CacheInner {
     entries: HashMap<String, CachedResponse>,
     tag_index: HashMap<String, HashSet<String>>,
+    key_tags: HashMap<String, Vec<String>>,
+}
+
+impl CacheInner {
+    /// Removes `key` from `entries` and cleans up every reverse tag-index membership so expired,
+    /// evicted, overwritten, or invalidated keys never leak tag-index memory.
+    fn remove_key(&mut self, key: &str) -> bool {
+        let existed = self.entries.remove(key).is_some();
+        if let Some(tags) = self.key_tags.remove(key) {
+            for tag in tags {
+                if let Some(bucket) = self.tag_index.get_mut(&tag) {
+                    bucket.remove(key);
+                    if bucket.is_empty() {
+                        self.tag_index.remove(&tag);
+                    }
+                }
+            }
+        }
+        existed
+    }
 }
 
 /// Thread-safe, entry-bounded in-memory API response cache with tag-based invalidation.
@@ -279,7 +299,7 @@ impl ResponseCache {
             .get(key)
             .is_some_and(|entry| entry.expires_at_secs <= now);
         if expired {
-            guard.entries.remove(key);
+            guard.remove_key(key);
             return None;
         }
         guard.entries.get(key).cloned()
@@ -293,9 +313,24 @@ impl ResponseCache {
 
         let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
 
-        if guard.entries.len() >= self.max_entries && !guard.entries.contains_key(&key) {
-            // Prune expired entries first; if still full, evict oldest entry.
-            guard.entries.retain(|_, v| v.expires_at_secs > now);
+        // If overwriting an existing key, clean up its previous tag memberships first.
+        if guard.entries.contains_key(&key) {
+            guard.remove_key(&key);
+        }
+
+        if guard.entries.len() >= self.max_entries {
+            // Prune expired entries first (with full tag-index cleanup).
+            let expired_keys: Vec<String> = guard
+                .entries
+                .iter()
+                .filter(|(_, v)| v.expires_at_secs <= now)
+                .map(|(k, _)| k.clone())
+                .collect();
+            for expired_key in expired_keys {
+                guard.remove_key(&expired_key);
+            }
+
+            // If still full, evict the oldest entry (with full tag-index cleanup).
             if guard.entries.len() >= self.max_entries
                 && let Some(oldest_key) = guard
                     .entries
@@ -303,34 +338,69 @@ impl ResponseCache {
                     .min_by_key(|(_, v)| v.cached_at_secs)
                     .map(|(k, _)| k.clone())
             {
-                guard.entries.remove(&oldest_key);
+                guard.remove_key(&oldest_key);
             }
         }
 
-        guard.entries.insert(key.clone(), entry);
+        let mut unique_tags = Vec::with_capacity(tags.len());
+        let mut seen = HashSet::with_capacity(tags.len());
         for tag in tags {
-            guard
-                .tag_index
-                .entry(tag.clone())
-                .or_default()
-                .insert(key.clone());
+            if seen.insert(tag.as_str()) {
+                unique_tags.push(tag.clone());
+                guard
+                    .tag_index
+                    .entry(tag.clone())
+                    .or_default()
+                    .insert(key.clone());
+            }
         }
+        guard.key_tags.insert(key.clone(), unique_tags);
+        guard.entries.insert(key, entry);
     }
 
-    /// Invalidates all entries indexed under any tag in `tags`. Returns the count of removed entries.
+    /// Invalidates all entries indexed under any tag in `tags` and removes their memberships from
+    /// every other tag bucket. Returns the count of removed entries.
     pub fn invalidate_tags(&self, tags: &[String]) -> usize {
         let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut removed = 0usize;
+        let mut keys_to_remove: Vec<String> = Vec::new();
         for tag in tags {
-            if let Some(keys) = guard.tag_index.remove(tag) {
-                for key in keys {
-                    if guard.entries.remove(&key).is_some() {
-                        removed += 1;
-                    }
-                }
+            if let Some(keys) = guard.tag_index.get(tag) {
+                keys_to_remove.extend(keys.iter().cloned());
+            }
+        }
+        let mut removed = 0usize;
+        for key in keys_to_remove {
+            if guard.remove_key(&key) {
+                removed += 1;
             }
         }
         removed
+    }
+
+    /// Returns the number of currently stored entries.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entries
+            .len()
+    }
+
+    /// Returns `true` if no entries are stored.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Returns the number of active non-empty tag buckets in the tag index.
+    #[must_use]
+    pub fn tag_index_len(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .tag_index
+            .len()
     }
 
     /// Records a cache hit.

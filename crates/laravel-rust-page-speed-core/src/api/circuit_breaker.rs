@@ -15,7 +15,7 @@ pub enum CircuitState {
     Closed,
     /// Requests fail fast with a fallback response.
     Open,
-    /// One probe request is allowed to test recovery.
+    /// One exclusive probe request is allowed to test recovery.
     HalfOpen,
 }
 
@@ -95,10 +95,10 @@ impl Default for CircuitBreakerConfig {
     }
 }
 
-/// Snapshot of a circuit's current state.
+/// Snapshot and admission token returned by [`CircuitBreaker::evaluate`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CircuitSnapshot {
-    /// Current state.
+    /// Current state for this caller (`Open` rejects; `Closed` or `HalfOpen` admits).
     pub state: CircuitState,
     /// Accumulated failures.
     pub failures: u32,
@@ -106,6 +106,8 @@ pub struct CircuitSnapshot {
     pub opened_at_secs: Option<u64>,
     /// Remaining seconds until half-open retry when open.
     pub retry_after_secs: u64,
+    /// Monotonic transition generation used to discard stale late completions.
+    pub generation: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -114,9 +116,13 @@ struct CircuitEntry {
     failures: u32,
     opened_at_secs: Option<u64>,
     last_touched_secs: u64,
+    generation: u64,
+    probe_in_flight: bool,
+    probe_started_at_secs: Option<u64>,
 }
 
-/// Thread-safe, bounded circuit breaker store.
+/// Thread-safe, bounded circuit breaker store with exclusive half-open probing and generation
+/// fencing against stale completions.
 #[derive(Clone)]
 pub struct CircuitBreaker {
     inner: Arc<Mutex<HashMap<String, CircuitEntry>>>,
@@ -133,7 +139,7 @@ impl CircuitBreaker {
         }
     }
 
-    /// Returns the configuration.
+    /// Returns the default configuration of this breaker.
     #[must_use]
     pub fn config(&self) -> &CircuitBreakerConfig {
         &self.config
@@ -142,8 +148,19 @@ impl CircuitBreaker {
     /// Computes the circuit identifier for a request according to [`CircuitScope`].
     #[must_use]
     pub fn circuit_id(&self, method: &str, path: &str, route_name: Option<&str>) -> String {
+        Self::circuit_id_for_scope(self.config.scope, method, path, route_name)
+    }
+
+    /// Computes the circuit identifier using an explicit [`CircuitScope`].
+    #[must_use]
+    pub fn circuit_id_for_scope(
+        scope: CircuitScope,
+        method: &str,
+        path: &str,
+        route_name: Option<&str>,
+    ) -> String {
         let trimmed = path.trim_matches('/');
-        match self.config.scope {
+        match scope {
             CircuitScope::Route => route_name.unwrap_or(trimmed).to_owned(),
             CircuitScope::Path => trimmed
                 .split('/')
@@ -154,10 +171,24 @@ impl CircuitBreaker {
         }
     }
 
-    /// Evaluates and returns the current state for `circuit_id` at `now_secs_override` (or current
-    /// wall clock when `None`).
+    /// Evaluates `circuit_id` using this breaker's configuration.
+    ///
+    /// When an `Open` circuit's timeout has elapsed, exactly one caller receives
+    /// `CircuitState::HalfOpen` with a new `generation`; concurrent callers continue to receive
+    /// `CircuitState::Open` until that probe completes or times out.
     #[must_use]
     pub fn evaluate(&self, circuit_id: &str, now_secs_override: Option<u64>) -> CircuitSnapshot {
+        self.evaluate_with_config(circuit_id, &self.config, now_secs_override)
+    }
+
+    /// Evaluates `circuit_id` using an explicit [`CircuitBreakerConfig`].
+    #[must_use]
+    pub fn evaluate_with_config(
+        &self,
+        circuit_id: &str,
+        cfg: &CircuitBreakerConfig,
+        now_secs_override: Option<u64>,
+    ) -> CircuitSnapshot {
         let now = now_secs_override.unwrap_or_else(now_secs);
         let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(entry) = guard.get_mut(circuit_id) else {
@@ -166,76 +197,213 @@ impl CircuitBreaker {
                 failures: 0,
                 opened_at_secs: None,
                 retry_after_secs: 0,
+                generation: 0,
             };
         };
 
         entry.last_touched_secs = now;
-        if entry.state == CircuitState::Open
-            && let Some(opened_at) = entry.opened_at_secs
-        {
-            let elapsed = now.saturating_sub(opened_at);
-            if elapsed >= self.config.timeout_seconds {
-                entry.state = CircuitState::HalfOpen;
-            } else {
-                return CircuitSnapshot {
-                    state: CircuitState::Open,
-                    failures: entry.failures,
-                    opened_at_secs: Some(opened_at),
-                    retry_after_secs: self.config.timeout_seconds.saturating_sub(elapsed),
-                };
-            }
-        }
 
-        CircuitSnapshot {
-            state: entry.state,
-            failures: entry.failures,
-            opened_at_secs: entry.opened_at_secs,
-            retry_after_secs: 0,
+        match entry.state {
+            CircuitState::Closed => CircuitSnapshot {
+                state: CircuitState::Closed,
+                failures: entry.failures,
+                opened_at_secs: None,
+                retry_after_secs: 0,
+                generation: entry.generation,
+            },
+            CircuitState::Open => {
+                let opened_at = entry.opened_at_secs.unwrap_or(now);
+                let elapsed = now.saturating_sub(opened_at);
+                if elapsed >= cfg.timeout_seconds {
+                    entry.state = CircuitState::HalfOpen;
+                    entry.probe_in_flight = true;
+                    entry.probe_started_at_secs = Some(now);
+                    entry.generation = entry.generation.wrapping_add(1);
+                    CircuitSnapshot {
+                        state: CircuitState::HalfOpen,
+                        failures: entry.failures,
+                        opened_at_secs: entry.opened_at_secs,
+                        retry_after_secs: 0,
+                        generation: entry.generation,
+                    }
+                } else {
+                    CircuitSnapshot {
+                        state: CircuitState::Open,
+                        failures: entry.failures,
+                        opened_at_secs: Some(opened_at),
+                        retry_after_secs: cfg.timeout_seconds.saturating_sub(elapsed),
+                        generation: entry.generation,
+                    }
+                }
+            }
+            CircuitState::HalfOpen => {
+                // Only one exclusive probe may run at a time; concurrent callers fail fast unless
+                // the previous probe exceeded `timeout_seconds` without completing.
+                let probe_started = entry.probe_started_at_secs.unwrap_or(now);
+                let probe_elapsed = now.saturating_sub(probe_started);
+                if !entry.probe_in_flight || probe_elapsed >= cfg.timeout_seconds {
+                    entry.probe_in_flight = true;
+                    entry.probe_started_at_secs = Some(now);
+                    entry.generation = entry.generation.wrapping_add(1);
+                    CircuitSnapshot {
+                        state: CircuitState::HalfOpen,
+                        failures: entry.failures,
+                        opened_at_secs: entry.opened_at_secs,
+                        retry_after_secs: 0,
+                        generation: entry.generation,
+                    }
+                } else {
+                    CircuitSnapshot {
+                        state: CircuitState::Open,
+                        failures: entry.failures,
+                        opened_at_secs: entry.opened_at_secs,
+                        retry_after_secs: cfg.timeout_seconds.saturating_sub(probe_elapsed).max(1),
+                        generation: entry.generation,
+                    }
+                }
+            }
         }
     }
 
     /// Returns `true` if `status` or `elapsed_ms` counts as a failure under this configuration.
     #[must_use]
     pub fn is_failure(&self, status: u16, elapsed_ms: u64) -> bool {
-        self.config.error_codes.contains(&status) || elapsed_ms > self.config.slow_threshold_ms
+        Self::is_failure_for_config(&self.config, status, elapsed_ms)
     }
 
-    /// Records a failure for `circuit_id` and opens the circuit when the threshold is reached (or
-    /// immediately if `was_half_open` is `true`).
-    pub fn record_failure(&self, circuit_id: &str, was_half_open: bool, now_secs_override: Option<u64>) {
+    /// Returns `true` if `status` or `elapsed_ms` counts as a failure under `cfg`.
+    #[must_use]
+    pub fn is_failure_for_config(cfg: &CircuitBreakerConfig, status: u16, elapsed_ms: u64) -> bool {
+        cfg.error_codes.contains(&status) || elapsed_ms > cfg.slow_threshold_ms
+    }
+
+    /// Records a failure for `circuit_id` scoped to the admission `snapshot`.
+    pub fn record_failure(
+        &self,
+        circuit_id: &str,
+        snapshot: &CircuitSnapshot,
+        now_secs_override: Option<u64>,
+    ) {
+        self.record_failure_with_config(circuit_id, snapshot, &self.config, now_secs_override);
+    }
+
+    /// Records a failure for `circuit_id` scoped to `snapshot` and `cfg`.
+    pub fn record_failure_with_config(
+        &self,
+        circuit_id: &str,
+        snapshot: &CircuitSnapshot,
+        cfg: &CircuitBreakerConfig,
+        now_secs_override: Option<u64>,
+    ) {
         let now = now_secs_override.unwrap_or_else(now_secs);
         let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        self.evict_if_full(&mut guard, circuit_id);
+        Self::evict_if_full(&mut guard, cfg.max_circuits, circuit_id);
 
         let entry = guard.entry(circuit_id.to_owned()).or_insert(CircuitEntry {
             state: CircuitState::Closed,
             failures: 0,
             opened_at_secs: None,
             last_touched_secs: now,
+            generation: 0,
+            probe_in_flight: false,
+            probe_started_at_secs: None,
         });
 
+        // Ignore completions from superseded generations.
+        if entry.generation != snapshot.generation {
+            return;
+        }
+
         entry.last_touched_secs = now;
-        entry.failures = entry.failures.saturating_add(1);
-        if was_half_open || entry.failures >= self.config.failure_threshold.max(1) {
-            entry.state = CircuitState::Open;
-            entry.opened_at_secs = Some(now);
+        match snapshot.state {
+            CircuitState::HalfOpen => {
+                if entry.state == CircuitState::HalfOpen {
+                    entry.failures = entry.failures.saturating_add(1);
+                    entry.state = CircuitState::Open;
+                    entry.opened_at_secs = Some(now);
+                    entry.probe_in_flight = false;
+                    entry.probe_started_at_secs = None;
+                    entry.generation = entry.generation.wrapping_add(1);
+                }
+            }
+            CircuitState::Closed => {
+                if entry.state == CircuitState::Closed {
+                    entry.failures = entry.failures.saturating_add(1);
+                    if entry.failures >= cfg.failure_threshold.max(1) {
+                        entry.state = CircuitState::Open;
+                        entry.opened_at_secs = Some(now);
+                        entry.probe_in_flight = false;
+                        entry.probe_started_at_secs = None;
+                        entry.generation = entry.generation.wrapping_add(1);
+                    }
+                }
+            }
+            CircuitState::Open => {}
         }
     }
 
-    /// Records a successful response for `circuit_id`, closing a half-open circuit or decrementing
-    /// the failure count on a closed circuit.
-    pub fn record_success(&self, circuit_id: &str, was_half_open: bool, now_secs_override: Option<u64>) {
+    /// Records a successful response for `circuit_id` scoped to the admission `snapshot`.
+    ///
+    /// Late successes from older generations are ignored and cannot close a reopened circuit.
+    pub fn record_success(
+        &self,
+        circuit_id: &str,
+        snapshot: &CircuitSnapshot,
+        now_secs_override: Option<u64>,
+    ) {
         let now = now_secs_override.unwrap_or_else(now_secs);
         let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(entry) = guard.get_mut(circuit_id) {
-            entry.last_touched_secs = now;
-            if was_half_open {
-                entry.state = CircuitState::Closed;
-                entry.failures = 0;
-                entry.opened_at_secs = None;
-            } else {
-                entry.failures = entry.failures.saturating_sub(1);
+        let Some(entry) = guard.get_mut(circuit_id) else {
+            return;
+        };
+
+        if entry.generation != snapshot.generation {
+            return;
+        }
+
+        entry.last_touched_secs = now;
+        match snapshot.state {
+            CircuitState::HalfOpen => {
+                if entry.state == CircuitState::HalfOpen {
+                    entry.state = CircuitState::Closed;
+                    entry.failures = 0;
+                    entry.opened_at_secs = None;
+                    entry.probe_in_flight = false;
+                    entry.probe_started_at_secs = None;
+                    entry.generation = entry.generation.wrapping_add(1);
+                }
             }
+            CircuitState::Closed => {
+                if entry.state == CircuitState::Closed {
+                    entry.failures = entry.failures.saturating_sub(1);
+                }
+            }
+            CircuitState::Open => {}
+        }
+    }
+
+    /// Releases an in-flight half-open probe if the downstream handler was cancelled or panicked
+    /// before recording a result, reopening the circuit so probes cannot leak or hang.
+    pub fn release_abandoned_probe(
+        &self,
+        circuit_id: &str,
+        snapshot: &CircuitSnapshot,
+        now_secs_override: Option<u64>,
+    ) {
+        if snapshot.state != CircuitState::HalfOpen {
+            return;
+        }
+        let now = now_secs_override.unwrap_or_else(now_secs);
+        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = guard.get_mut(circuit_id)
+            && entry.state == CircuitState::HalfOpen
+            && entry.generation == snapshot.generation
+        {
+            entry.state = CircuitState::Open;
+            entry.opened_at_secs = Some(now);
+            entry.probe_in_flight = false;
+            entry.probe_started_at_secs = None;
+            entry.generation = entry.generation.wrapping_add(1);
         }
     }
 
@@ -253,8 +421,8 @@ impl CircuitBreaker {
         })
     }
 
-    fn evict_if_full(&self, map: &mut HashMap<String, CircuitEntry>, incoming: &str) {
-        let cap = self.config.max_circuits.max(1);
+    fn evict_if_full(map: &mut HashMap<String, CircuitEntry>, max_circuits: usize, incoming: &str) {
+        let cap = max_circuits.max(1);
         if map.len() >= cap
             && !map.contains_key(incoming)
             && let Some(oldest) = map

@@ -1,6 +1,6 @@
 # Migrating from PHP
 
-This page maps every `renatomarinho/laravel-page-speed` v4.4.4 middleware, utility, and configuration key to its Rust equivalent and explains every deliberate difference recorded in `parity.toml`.
+This page maps `renatomarinho/laravel-page-speed` v4.4.4 middlewares, utilities, and configuration settings to their Rust equivalents and explains every deliberate difference recorded in `parity.toml`.
 
 ## Class and function mapping
 
@@ -28,18 +28,29 @@ This page maps every `renatomarinho/laravel-page-speed` v4.4.4 middleware, utili
 
 ## Configuration mapping
 
-Environment variable names match PHP (`LARAVEL_PAGE_SPEED_ENABLE`, `API_ETAG_ALGORITHM`, `API_HSTS_MAX_AGE`, etc.). In Rust, the configuration lives on the `PageSpeedConfig` section rather than a PHP array file. `LARAVEL_PAGE_SPEED_MAX_RESPONSE_BYTES` is added to cap buffered middleware responses at 2 MiB by default.
+Shared environment variable names match PHP (`LARAVEL_PAGE_SPEED_ENABLE`, `API_ETAG_ALGORITHM`, `API_HSTS_MAX_AGE`, etc.) on the typed `PageSpeedConfig` section registered by `PageSpeedServiceProvider::config()`. `LARAVEL_PAGE_SPEED_MAX_RESPONSE_BYTES` is added to cap buffered middleware responses at 2 MiB by default.
+
+PHP-only configuration keys that do not exist in `PageSpeedConfig` (recorded as `diverged` in `parity.toml`):
+- `vendor:publish` config file publishing (replaced by `PageSpeedConfig` + `with_config`).
+- `api.cache.store` and per-route `api.cache.routes` TTL/tag maps (v0.1 ships a bounded in-memory `ResponseCache` with dynamic path tagging).
+- `api.health.checks.*` built-in PHP DB/Cache/Queue/Disk/Memory probe toggles and thresholds (replaced by explicit `HealthProbe` closures on `HealthChecker`).
+- Brotli extension compression toggle and PHP `memory_get_peak_usage()` / global `DB::enableQueryLog()` toggles.
 
 ## Deliberate differences
 
 Every `diverged` row in [`parity.toml`](../parity.toml) is summarized below:
 
-- **Bounded body reads and stream safety (`middleware.size_limit_and_streaming`):** Middleware only buffers responses whose exact length is known and at most `max_response_bytes`. Streamed bodies, trailer-bearing bodies, and oversized responses pass through untouched.
-- **Start-tag scoping (`html.elide_attributes.tag_scope`, `html.trim_urls.tag_scope`, `html.defer_javascript.tag_scope`):** `elide_attributes`, `trim_urls`, and `defer_javascript` inspect only real HTML start tags rather than raw document text. `elide_attributes` removes `method="get"` only on `<form>` elements, `trim_urls` requires `http://` or `https://` on exact `src`/`href`/`action` attributes, and `defer_javascript` requires an exact `src` attribute and appends ` defer` with a single space.
-- **Inline CSS validation and deterministic numbering (`html.inline_css.safety`):** `inline_css` numbers generated classes deterministically per call starting past any existing `page_speed_N` token, leaves documents without `</head>` unchanged, and keeps an inline `style` attribute in place when its value contains CSS structural characters or closing tags.
+- **Response guards (`middleware.response_guards`):** HTML middleware requires an explicit `text/html` `Content-Type` (skipping missing `Content-Type`) and skips responses with `Cache-Control: no-transform`, pre-computed validators or digests, non-`identity` `Content-Encoding`, or CSP header/meta inline hashes.
+- **Bounded body reads and stream safety (`middleware.size_limit_and_streaming`):** Middleware checks `body.size_hint().exact() <= max_response_bytes` before polling and replays already-read frames unchanged if a trailer frame or byte limit is hit.
+- **Config publishing (`provider.publish_config`):** `PageSpeedServiceProvider` registers typed `PageSpeedConfig` defaults rather than publishing a PHP array file.
+- **Start-tag scoping (`html.elide_attributes.tag_scope`, `html.trim_urls.tag_scope`, `html.defer_javascript.tag_scope`):** `elide_attributes`, `trim_urls`, and `defer_javascript` inspect only real HTML start tags rather than raw document text.
+- **Inline CSS safety (`html.inline_css.safety`):** `inline_css` numbers generated classes deterministically per call starting past any existing `page_speed_N` token, splices attributes in place without rebuilding unrelated attributes or promoting duplicate `class` attributes, skips foreign `<svg>`/`<math>` subtrees, skips when `</head>` is absent or CSP distinguishes `style-src-attr` from `style-src-elem`, and leaves styles inline when values contain CSS comments, entities, escapes, structural characters, or closing tags.
 - **DNS prefetch URL validation (`html.insert_dns_prefetch.host_validation`):** `insert_dns_prefetch` parses external URLs with a strict RFC parser, rejects userinfo and non-hostname characters, emits hosts in single-pass document order, and supports `<head>` tags with attributes.
-- **Comment removal boundaries (`html.remove_comments.safety`):** `remove_comments` leaves non-JavaScript `<script>` elements (such as `application/ld+json`) untouched, does not strip `//` in `<style>`, keeps required JS token separators, and keeps a boundary whenever removing a comment would join adjacent text into HTML or closing-tag markup.
-- **HTML5 unquoted attribute rules (`html.remove_quotes.html5_safety`):** `remove_quotes` keeps quotes whenever HTML5 requires them (empty values, special characters, or a trailing `/` on the final attribute) and never modifies `/>` inside quoted attribute values.
-- **Rawtext preservation (`html.collapse_whitespace.rawtext_safety`):** `collapse_whitespace` uses a single-pass lexical scanner with no placeholder strings and keeps whitespace verbatim inside `<pre>`, `<code>`, `<textarea>`, `<xmp>`, `<plaintext>`, `<script>`, `<style>`, and HTML attributes.
-- **Compression (`api.compression.brotli`):** Pure-Rust gzip compression is built in without an external Brotli encoder dependency.
+- **Comment removal boundaries (`html.remove_comments.safety`):** `remove_comments` leaves non-JavaScript `<script>` elements untouched, never strips `//` in `<style>`, preserves CSS token separators and ECMAScript ASI line terminators (including U+2028/U+2029), runs in linear time, and keeps a boundary when removing a comment would join adjacent text into HTML or closing-tag markup.
+- **HTML5 unquoted attribute rules (`html.remove_quotes.html5_safety`):** `remove_quotes` keeps quotes whenever HTML5 requires them or when the following byte is not a clean attribute separator, and never modifies `/>` inside quoted attribute values.
+- **Rawtext preservation (`html.collapse_whitespace.rawtext_safety`):** `collapse_whitespace` uses a single-pass lexical scanner and preserves whitespace verbatim inside `<pre>`, `<code>`, `<textarea>`, `<xmp>`, `<plaintext>`, `<script>`, `<style>`, `<iframe>`, `<noembed>`, `<noframes>`, `<noscript>`, and HTML attributes.
+- **JSON minification (`api.minify_json`):** `minify_json` validates JSON strictly and strips only insignificant whitespace outside strings, preserving numeric tokens verbatim and skipping responses with validators, digests, downloads, or `Cache-Control: no-transform`.
+- **ETag policy (`api.etag`):** `ApiETag` parses quoted `If-None-Match` lists across all header fields per RFC 9110 and preserves any existing `Cache-Control` header instead of overwriting it.
+- **Compression (`api.compression.brotli`):** Pure-Rust gzip compression is built in without an external Brotli encoder dependency, and skips responses carrying `Set-Cookie`, validators/digests, `Cache-Control: no-transform`, or credentialed requests without `Cache-Control: public`.
+- **Cache store and route rules (`api.response_cache.backend_and_route_rules`):** `ApiResponseCache` uses a bounded in-memory `ResponseCache` with full tag-index cleanup, origin/user/variant isolation, and RFC 9111 storage enforcement rather than external PHP cache drivers or per-route TTL/tag maps.
 - **Runtime metrics and health probes (`api.performance_headers.runtime_metrics`, `api.health_check.php_probes`):** Rust does not expose PHP's per-request `memory_get_peak_usage()`, `ini_get('memory_limit')`, or global `DB`/`Queue` facades. Pass `QueryCount` via response extensions for `X-Query-Count` and register explicit `HealthProbe` closures on `HealthChecker`.

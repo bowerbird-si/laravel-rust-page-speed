@@ -7,7 +7,10 @@ use std::time::Instant;
 
 use laravel::axum::body::Body;
 use laravel::http::{Middleware, Next, Request, Response};
-use laravel_rust_page_speed_core::{Pipeline, Transform, is_html_eligible, should_skip_path};
+use laravel_rust_page_speed_core::{
+    Pipeline, Transform, csp_allows_inline_css_hoist, has_meta_csp_hashes, is_html_eligible,
+    meta_csp_allows_inline_css_hoist, should_skip_path,
+};
 
 use crate::body::{ReadOutcome, read_bounded, rebuild_response, set_content_length};
 use crate::config::{PageSpeedConfig, current_config, is_app_debug};
@@ -142,12 +145,26 @@ impl Middleware for PageSpeedPipeline {
             let config = current_config();
             let path = request.path().to_owned();
             let mut response = next.run(request).await;
+            let header_allows_inline_css = csp_allows_inline_css_hoist(response.headers());
             apply_html_middleware(
                 &mut response,
                 &config,
                 &path,
                 "PageSpeedPipeline",
-                |html, limits| pipeline.clone().with_limits(limits).run(html),
+                |html, limits| {
+                    let allow_hoist = header_allows_inline_css && meta_csp_allows_inline_css_hoist(html);
+                    if allow_hoist {
+                        pipeline.clone().with_limits(limits).run(html)
+                    } else {
+                        let filtered: Vec<Transform> = pipeline
+                            .transforms()
+                            .iter()
+                            .copied()
+                            .filter(|&t| t != Transform::InlineCss)
+                            .collect();
+                        Pipeline::new(filtered).with_limits(limits).run(html)
+                    }
+                },
             )
             .await?;
             Ok(response)
@@ -164,7 +181,13 @@ async fn run_single(
     let config = current_config();
     let path = request.path().to_owned();
     let mut response = next.run(request).await;
+    if transform == Transform::InlineCss && !csp_allows_inline_css_hoist(response.headers()) {
+        return Ok(response);
+    }
     apply_html_middleware(&mut response, &config, &path, name, |html, limits| {
+        if transform == Transform::InlineCss && !meta_csp_allows_inline_css_hoist(html) {
+            return Ok(html.to_owned());
+        }
         transform.apply(html, &limits)
     })
     .await?;
@@ -216,6 +239,11 @@ where
         *response = rebuild_response(parts, Body::from(bytes));
         return Ok(());
     };
+
+    if has_meta_csp_hashes(html) {
+        *response = rebuild_response(parts, Body::from(bytes));
+        return Ok(());
+    }
 
     let original_size = html.len();
     let started = is_app_debug().then(Instant::now);

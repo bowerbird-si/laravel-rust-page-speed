@@ -55,22 +55,96 @@ pub fn compute_etag(body: &[u8], algorithm: EtagAlgorithm) -> String {
     format!("\"{digest}\"")
 }
 
-/// Returns `true` if `if_none_match` matches `etag` per RFC 9110 weak comparison.
+/// Returns `true` if `if_none_match` matches `etag` per RFC 9110 §13.1.2 weak comparison.
 ///
-/// Handles exact quoted tags, comma-separated tag lists, weak `W/` prefixes, and `*`.
+/// Parses quoted entity-tags without splitting on commas inside quotes, so a `*` or `,` inside
+/// a quoted opaque tag (such as `"a,*,b"`) is never mistaken for the wildcard `*`.
 #[must_use]
 pub fn etag_matches(if_none_match: &str, etag: &str) -> bool {
     let target = strip_weak_prefix(etag.trim());
-    for candidate in if_none_match.split(',') {
-        let candidate = candidate.trim();
-        if candidate == "*" {
-            return true;
+    let trimmed = if_none_match.trim();
+    if trimmed == "*" {
+        return true;
+    }
+
+    let bytes = trimmed.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        // Skip leading whitespace and commas between list elements.
+        while i < len && matches!(bytes[i], b' ' | b'\t' | b',') {
+            i += 1;
         }
-        if strip_weak_prefix(candidate) == target {
-            return true;
+        if i >= len {
+            break;
+        }
+
+        // Unquoted wildcard `*` as a standalone list item.
+        if bytes[i] == b'*' {
+            let mut j = i + 1;
+            while j < len && matches!(bytes[j], b' ' | b'\t') {
+                j += 1;
+            }
+            if j == len || bytes[j] == b',' {
+                return true;
+            }
+            // Malformed token: advance to next comma.
+            while i < len && bytes[i] != b',' {
+                i += 1;
+            }
+            continue;
+        }
+
+        // Optional weak prefix `W/` (case-sensitive per RFC 9110).
+        if bytes[i..].starts_with(b"W/") {
+            i += 2;
+        }
+
+        if i >= len || bytes[i] != b'"' {
+            // Malformed unquoted token: skip to next comma outside quotes.
+            while i < len && bytes[i] != b',' {
+                i += 1;
+            }
+            continue;
+        }
+
+        let start = i;
+        i += 1; // opening `"`
+        while i < len && bytes[i] != b'"' {
+            i += 1;
+        }
+        if i >= len {
+            // Unterminated quote: invalid entity-tag.
+            break;
+        }
+        let end = i + 1; // inclusive of closing `"`
+        i = end;
+
+        // Require separator (whitespace, comma, or EOF) after the closing quote.
+        let mut after = i;
+        while after < len && matches!(bytes[after], b' ' | b'\t') {
+            after += 1;
+        }
+        if after == len || bytes[after] == b',' {
+            if &trimmed[start..end] == target {
+                return true;
+            }
+            i = after;
+        } else {
+            while i < len && bytes[i] != b',' {
+                i += 1;
+            }
         }
     }
+
     false
+}
+
+/// Returns `true` if any `If-None-Match` header value in `headers` matches `etag`.
+#[must_use]
+pub fn etag_matches_headers<'a>(headers: impl IntoIterator<Item = &'a str>, etag: &str) -> bool {
+    headers.into_iter().any(|hdr| etag_matches(hdr, etag))
 }
 
 fn strip_weak_prefix(tag: &str) -> &str {

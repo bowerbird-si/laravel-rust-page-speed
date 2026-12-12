@@ -6,9 +6,9 @@ Configure `laravel-rust-page-speed` through environment variables or the `PageSp
 
 | Config field | Environment variable | Default | Notes |
 | --- | --- | --- | --- |
-| `enable` | `LARAVEL_PAGE_SPEED_ENABLE` | `true` | Master switch for all HTML and API middlewares. |
+| `enable` | `LARAVEL_PAGE_SPEED_ENABLE` | `true` | Master switch for HTML and API optimization middlewares (`ApiHealthCheck` always intercepts its configured endpoint). |
 | `skip` | `LARAVEL_PAGE_SPEED_SKIP` | 35 default patterns | Comma-separated `*` wildcard patterns matching Laravel's `$request->is()`. |
-| `max_response_bytes` | `LARAVEL_PAGE_SPEED_MAX_RESPONSE_BYTES` | `2097152` (2 MiB) | Maximum exact response body size buffered by middleware. |
+| `max_response_bytes` | `LARAVEL_PAGE_SPEED_MAX_RESPONSE_BYTES` | `2097152` (2 MiB) | Maximum exact `size_hint().exact()` response body size buffered by middleware. |
 
 ## Default skip patterns
 

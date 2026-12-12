@@ -40,7 +40,7 @@ pub use middleware::{
     ApiCircuitBreaker, ApiETag, ApiHealthCheck, ApiPerformanceHeaders, ApiResponseCache,
     ApiResponseCompression, ApiSecurityHeaders, CacheUserId, CollapseWhitespace, DeferJavascript,
     ElideAttributes, FallbackBuilder, InlineCss, InsertDnsPrefetch, MinifyJson, PageSpeedPipeline,
-    QueryCount, RemoveComments, RemoveQuotes, SkipPageSpeed, TrimUrls,
+    QueryCount, RemoveComments, RemoveQuotes, RouteName, SkipPageSpeed, TrimUrls,
 };
 pub use provider::PageSpeedServiceProvider;
 

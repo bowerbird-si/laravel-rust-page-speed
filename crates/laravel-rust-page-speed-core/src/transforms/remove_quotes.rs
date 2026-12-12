@@ -26,9 +26,10 @@ const UNQUOTABLE_ATTRS: [&str; 9] = [
 /// - removes trailing `/>` only on HTML5 void elements (`VOID_ELEMENTS`), never touching non-void
 ///   elements such as SVG `<path .../>` or `/>` inside quoted attribute values;
 /// - strips double quotes only on exact targeted attribute names (preserving `:src`, `:type`,
-///   `:width`, etc.) and only when the value is valid unquoted HTML5 (non-empty, containing no
+///   `:width`, etc.), only when the value is valid unquoted HTML5 (non-empty, containing no
 ///   whitespace, `"`, `'`, `=`, `<`, `>`, `` ` ``, or NUL, and not ending with `/` as the last
-///   attribute).
+///   attribute), and only when the closing quote is separated from any following attribute or tag
+///   delimiter so removing quotes can never absorb an adjacent attribute.
 pub fn remove_quotes(html: &str) -> Result<String, PageSpeedError> {
     remove_quotes_with_limits(html, &Limits::default())
 }
@@ -37,6 +38,7 @@ pub fn remove_quotes(html: &str) -> Result<String, PageSpeedError> {
 pub fn remove_quotes_with_limits(html: &str, limits: &Limits) -> Result<String, PageSpeedError> {
     limits.check_len(html.len())?;
 
+    let bytes = html.as_bytes();
     let tokens = scanner::scan(html);
     let mut out = String::with_capacity(html.len());
 
@@ -75,6 +77,19 @@ pub fn remove_quotes_with_limits(html: &str, limits: &Limits) -> Result<String, 
             let inner = &html[val.value_span.clone()];
             let is_last = idx + 1 == attrs.len();
             if !is_safe_unquoted_html5_value(inner, is_last) {
+                continue;
+            }
+
+            // Ensure the byte immediately after the closing quote cleanly terminates an unquoted
+            // attribute value in HTML5 so removing quotes cannot merge the next attribute or a
+            // non-void trailing `/` into this value.
+            let next_byte = bytes.get(val.raw_span.end).copied();
+            let boundary_safe = match next_byte {
+                Some(b) if scanner::is_html_space(b) || b == b'>' => true,
+                Some(b'/') => is_last && strip_self_close,
+                _ => false,
+            };
+            if !boundary_safe {
                 continue;
             }
 

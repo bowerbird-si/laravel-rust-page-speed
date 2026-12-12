@@ -2,19 +2,25 @@
 //!
 //! Port of `VinkiusLabs\LaravelPageSpeed\Middleware\RemoveComments`.
 
+use std::ops::Range;
+
 use crate::scanner::{self, RawTextKind, Token};
 use crate::{Limits, PageSpeedError};
 
 /// Removes HTML, CSS (`<style>`), and JavaScript (`<script>`) comments while preserving IE
-/// conditional comments, string/template/regex literals, URLs, and safe markup boundaries.
+/// conditional comments, string/template/regex literals, URLs, CSS token boundaries, JavaScript
+/// ASI line terminators, and safe markup boundaries.
 ///
 /// Equivalent to `RemoveComments::apply($buffer)` in PHP, with safety guards:
+/// - strictly linear $O(n)$ execution (precomputed next-token index with no per-comment lookahead);
 /// - preserves IE conditional comments (`<!--[if ...]>`, `<!--[if !IE]><!-->`, `<!--<![endif]-->`);
 /// - never fuses adjacent text into HTML markup when stripping a comment;
-/// - strips `/* ... */` inside `<style>` while preserving CSS strings and never stripping `//`;
+/// - strips `/* ... */` inside `<style>` while preserving CSS strings, token separators, and never
+///   stripping `//`;
 /// - strips `/* ... */` and `//` inside JavaScript `<script>` elements while preserving single/double
 ///   quoted strings, template literals (including nested `${...}` expressions), regex literals,
-///   line endings, and non-JS `<script>` types (such as `application/ld+json`).
+///   all ECMAScript line terminators (`\n`, `\r`, U+2028, U+2029) needed for automatic semicolon
+///   insertion, and non-JS `<script>` types (such as `application/ld+json`).
 pub fn remove_comments(html: &str) -> Result<String, PageSpeedError> {
     remove_comments_with_limits(html, &Limits::default())
 }
@@ -28,6 +34,31 @@ pub fn remove_comments_with_limits(html: &str, limits: &Limits) -> Result<String
     }
 
     let tokens = scanner::scan(html);
+
+    // Precompute the next non-removable token span in one O(n) backward pass so adjacent HTML
+    // comments never cause quadratic lookahead.
+    let mut next_span: Vec<Option<Range<usize>>> = vec![None; tokens.len()];
+    let mut upcoming: Option<Range<usize>> = None;
+    for idx in (0..tokens.len()).rev() {
+        next_span[idx] = upcoming.clone();
+        match &tokens[idx] {
+            Token::Comment {
+                is_conditional: false,
+                ..
+            } => {}
+            Token::Doctype(s)
+            | Token::Comment { span: s, .. }
+            | Token::StartTag { span: s, .. }
+            | Token::EndTag { span: s, .. }
+            | Token::RawText { content_span: s, .. }
+            | Token::Text(s) => {
+                if !s.is_empty() {
+                    upcoming = Some(s.clone());
+                }
+            }
+        }
+    }
+
     let mut out = String::with_capacity(html.len());
     let mut last_script_is_js = true;
 
@@ -48,7 +79,9 @@ pub fn remove_comments_with_limits(html: &str, limits: &Limits) -> Result<String
                 if *is_conditional {
                     out.push_str(&html[span.clone()]);
                 } else {
-                    let next_bytes = next_non_comment_bytes(html, &tokens, idx + 1);
+                    let next_bytes = next_span[idx]
+                        .as_ref()
+                        .map_or(&b""[..], |s| html[s.clone()].as_bytes());
                     if comment_removal_would_create_markup(out.as_bytes(), next_bytes) {
                         out.push_str(&html[span.clone()]);
                     }
@@ -75,28 +108,6 @@ pub fn remove_comments_with_limits(html: &str, limits: &Limits) -> Result<String
     }
 
     Ok(out)
-}
-
-fn next_non_comment_bytes<'a>(html: &'a str, tokens: &[Token], start_idx: usize) -> &'a [u8] {
-    for tok in &tokens[start_idx..] {
-        match tok {
-            Token::Comment {
-                is_conditional: false,
-                ..
-            } => continue,
-            Token::Doctype(s)
-            | Token::Comment { span: s, .. }
-            | Token::StartTag { span: s, .. }
-            | Token::EndTag { span: s, .. }
-            | Token::RawText { content_span: s, .. }
-            | Token::Text(s) => {
-                if !s.is_empty() {
-                    return html[s.clone()].as_bytes();
-                }
-            }
-        }
-    }
-    b""
 }
 
 /// Prevents removing an HTML comment from fusing inert text on the left with bytes on the right
@@ -160,7 +171,8 @@ fn is_javascript_script_tag(html: &str, attrs: &[scanner::Attr]) -> bool {
     true
 }
 
-/// Linear CSS `/* ... */` comment stripper preserving string literals and closing-tag safety.
+/// Linear CSS `/* ... */` comment stripper preserving string literals, token boundaries, and
+/// closing-tag safety.
 pub(crate) fn strip_css_comments(css: &str) -> String {
     let bytes = css.as_bytes();
     let len = bytes.len();
@@ -229,7 +241,10 @@ pub(crate) fn strip_css_comments(css: &str) -> String {
                 out.push_str(&css[comment_start..]);
                 break;
             }
-            if splice_creates_close_tag(out.as_bytes(), &bytes[i..], b"</style") {
+            let rest = &bytes[i..];
+            if css_needs_separator(out.as_bytes(), rest)
+                || splice_creates_close_tag(out.as_bytes(), rest, b"</style")
+            {
                 out.push(' ');
             }
             continue;
@@ -243,8 +258,28 @@ pub(crate) fn strip_css_comments(css: &str) -> String {
     out
 }
 
+/// Returns `true` if removing a CSS comment between `left` and `right` could merge adjacent CSS
+/// tokens (e.g. `1px/*c*/solid`, `a/*c*/b`, `--x/*c*/y`, `100%/*c*/auto`, `a/*c*/.b`, `/ *` -> `/*`).
+fn css_needs_separator(left: &[u8], right: &[u8]) -> bool {
+    let (Some(&l), Some(&r)) = (left.last(), right.first()) else {
+        return false;
+    };
+    if l.is_ascii_whitespace() || r.is_ascii_whitespace() {
+        return false;
+    }
+    // Never create a new CSS comment or closing sequence by joining `/` and `*`.
+    if (l == b'/' && r == b'*') || (l == b'*' && r == b'/') {
+        return true;
+    }
+    // Punctuation that unambiguously separates CSS tokens needs no inserted space.
+    let left_delim = matches!(l, b'{' | b'}' | b';' | b',' | b'(' | b'[');
+    let right_delim = matches!(r, b'{' | b'}' | b';' | b',' | b')' | b']' | b':');
+    !(left_delim || right_delim)
+}
+
 /// Linear JavaScript `/* ... */` and `// ...` comment stripper preserving strings, template
-/// literals (with nested `${...}` expressions), regex literals, URLs, and closing-tag safety.
+/// literals (with nested `${...}` expressions), regex literals, ECMAScript line terminators
+/// (`\n`, `\r`, U+2028, U+2029), and closing-tag safety.
 pub(crate) fn strip_js_comments(js: &str) -> String {
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum State {
@@ -360,8 +395,8 @@ pub(crate) fn strip_js_comments(js: &str) -> String {
                     }
                     continue;
                 }
-                if ch == b'\n' || ch == b'\r' {
-                    // Regex literals cannot span unescaped newlines.
+                if js_line_terminator_len(&bytes[i..]) > 0 {
+                    // Regex literals cannot span unescaped line terminators.
                     state = State::Code;
                 }
                 let next_end = next_char_end(js, i);
@@ -413,10 +448,13 @@ pub(crate) fn strip_js_comments(js: &str) -> String {
                     let comment_start = i;
                     i += 2;
                     let mut closed = false;
-                    let mut had_newline = false;
+                    let mut had_line_terminator = false;
                     while i + 1 < len {
-                        if bytes[i] == b'\n' || bytes[i] == b'\r' {
-                            had_newline = true;
+                        let lt_len = js_line_terminator_len(&bytes[i..]);
+                        if lt_len > 0 {
+                            had_line_terminator = true;
+                            i += lt_len;
+                            continue;
                         }
                         if bytes[i] == b'*' && bytes[i + 1] == b'/' {
                             i += 2;
@@ -430,38 +468,34 @@ pub(crate) fn strip_js_comments(js: &str) -> String {
                         break;
                     }
                     let rest = &bytes[i..];
-                    if needs_js_separator(out.as_bytes(), rest)
+                    // Per ECMAScript §12.4, a multi-line comment containing any LineTerminator
+                    // acts as a LineTerminator for automatic semicolon insertion (ASI). Preserve a
+                    // newline whenever neither side already has a line terminator.
+                    if had_line_terminator {
+                        if !ends_with_js_line_terminator(out.as_bytes()) && js_line_terminator_len(rest) == 0
+                        {
+                            out.push('\n');
+                        }
+                    } else if needs_js_separator(out.as_bytes(), rest)
                         || splice_creates_close_tag(out.as_bytes(), rest, b"</script")
                         || splice_creates_html_comment_in_script(out.as_bytes(), rest)
                     {
-                        out.push(if had_newline { '\n' } else { ' ' });
+                        out.push(' ');
                     }
                     continue;
                 }
 
                 // Single-line comment `// ...`
                 if ch == b'/' && bytes.get(i + 1) == Some(&b'/') {
-                    // Guard against protocol `http://` if somehow encountered outside quotes.
-                    if out.as_bytes().last() == Some(&b':') {
-                        out.push('/');
-                        i += 1;
-                        continue;
-                    }
                     i += 2;
-                    while i < len && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                    while i < len && js_line_terminator_len(&bytes[i..]) == 0 {
                         i += 1;
                     }
-                    // Preserve the line terminator so ASI is never broken.
-                    if i < len && bytes[i] == b'\r' {
-                        out.push('\r');
-                        i += 1;
-                        if i < len && bytes[i] == b'\n' {
-                            out.push('\n');
-                            i += 1;
-                        }
-                    } else if i < len && bytes[i] == b'\n' {
-                        out.push('\n');
-                        i += 1;
+                    // Preserve the line terminator (including U+2028/U+2029) so ASI never breaks.
+                    let lt_len = js_line_terminator_len(&bytes[i..]);
+                    if lt_len > 0 {
+                        out.push_str(&js[i..i + lt_len]);
+                        i += lt_len;
                     } else if splice_creates_close_tag(out.as_bytes(), &bytes[i..], b"</script") {
                         out.push(' ');
                     }
@@ -484,6 +518,27 @@ pub(crate) fn strip_js_comments(js: &str) -> String {
     }
 
     out
+}
+
+/// Returns the byte length of an ECMAScript LineTerminator at the start of `bytes` (`\r\n`, `\n`,
+/// `\r`, U+2028 LINE SEPARATOR, or U+2029 PARAGRAPH SEPARATOR), or `0` if none.
+fn js_line_terminator_len(bytes: &[u8]) -> usize {
+    match bytes {
+        [b'\r', b'\n', ..] => 2,
+        [b'\n' | b'\r', ..] => 1,
+        [0xE2, 0x80, 0xA8 | 0xA9, ..] => 3,
+        _ => 0,
+    }
+}
+
+fn ends_with_js_line_terminator(bytes: &[u8]) -> bool {
+    if matches!(bytes.last(), Some(b'\n' | b'\r')) {
+        return true;
+    }
+    bytes.len() >= 3
+        && bytes[bytes.len() - 3] == 0xE2
+        && bytes[bytes.len() - 2] == 0x80
+        && matches!(bytes[bytes.len() - 1], 0xA8 | 0xA9)
 }
 
 fn next_char_end(s: &str, idx: usize) -> usize {
@@ -569,7 +624,12 @@ fn needs_js_separator(left: &[u8], right: &[u8]) -> bool {
     if is_js_ident_part(l) && is_js_ident_part(r) {
         return true;
     }
-    if (l == b'+' && r == b'+') || (l == b'-' && r == b'-') || (l == b'/' && matches!(r, b'/' | b'*')) {
+    if (l == b'+' && r == b'+')
+        || (l == b'-' && r == b'-')
+        || (l == b'/' && matches!(r, b'/' | b'*'))
+        || (l == b'<' && r == b'!')
+        || (l == b'-' && r == b'>')
+    {
         return true;
     }
     false

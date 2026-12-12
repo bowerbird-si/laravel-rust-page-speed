@@ -3,6 +3,7 @@
 //! Port of `VinkiusLabs\LaravelPageSpeed\Middleware\InlineCss`.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use crate::scanner::{self, Quote, Token};
 use crate::{Limits, PageSpeedError};
@@ -10,15 +11,18 @@ use crate::{Limits, PageSpeedError};
 /// Extracts safe inline `style="..."` attributes into a `<style>` block before `</head>`.
 ///
 /// Equivalent to `InlineCss::apply($buffer)` in PHP, with safety guards:
-/// - only inspects real HTML start tags (never inside `<script>`, `<style>`, `<textarea>`,
-///   `<xmp>`, `<plaintext>`, or comments);
+/// - only inspects real HTML start tags outside foreign `<svg>`/`<math>` subtrees and never
+///   inside rawtext elements or comments;
 /// - requires a real `</head>` closing tag (leaves HTML unchanged if absent);
 /// - skips any `style` value that could break out of a `<style>` block or CSS rule (e.g.
-///   `</style`, `<!--`, `-->`, NUL, `{`, `}`, `@import`, or unbalanced quotes/parentheses);
+///   `</style`, `<!--`, `-->`, `/*`, `*/`, `&`, `\`, NUL, `{`, `}`, `<`, `>`, `@import`, or
+///   unbalanced quotes/parentheses);
 /// - uses deterministic per-call class names (`page_speed_1`, `page_speed_2`, …) that never
 ///   collide with existing `page_speed_<N>` tokens in the document;
-/// - consolidates exact `class="..."` attributes while preserving framework attributes such as
-///   `ng-class`, `:class`, `v-bind:class`, and `data-*-class`.
+/// - performs minimal span splicing on the tag without rebuilding unrelated attributes, handles
+///   double-quoted, single-quoted, unquoted, and bare `class` attributes without creating
+///   duplicate `class` attributes or promoting ignored duplicate attributes, and preserves
+///   framework bindings (`ng-class`, `:class`, `v-bind:class`, `data-*-class`).
 pub fn inline_css(html: &str) -> Result<String, PageSpeedError> {
     inline_css_with_limits(html, &Limits::default())
 }
@@ -48,108 +52,85 @@ pub fn inline_css_with_limits(html: &str, limits: &Limits) -> Result<String, Pag
     let mut style_to_class: HashMap<&str, String> = HashMap::new();
     let mut ordered_rules: Vec<(String, &str)> = Vec::new();
     let mut tag_rewrites: HashMap<usize, String> = HashMap::new();
+    let mut foreign_depth: usize = 0;
 
     for (idx, tok) in tokens.iter().enumerate() {
-        let Token::StartTag {
-            span,
-            name_span,
-            attrs,
-            self_closing,
-        } = tok
-        else {
-            continue;
-        };
-
-        // Find the first double-quoted exact `style` attribute whose value is safe to hoist.
-        let mut extracted_style_attr: Option<(usize, String)> = None;
-        for (a_idx, attr) in attrs.iter().enumerate() {
-            let attr_name = &html[attr.name_span.clone()];
-            if !attr_name.eq_ignore_ascii_case("style") {
+        match tok {
+            Token::EndTag { name_span, .. } => {
+                let tag = &html[name_span.clone()];
+                if is_foreign_root(tag) {
+                    foreign_depth = foreign_depth.saturating_sub(1);
+                }
                 continue;
             }
-            let Some(val) = &attr.value else {
-                continue;
-            };
-            if val.quote != Quote::Double {
-                continue;
-            }
-            let css = &html[val.value_span.clone()];
-            if !is_safe_inline_css_value(css) {
-                continue;
-            }
-            let class_name = if let Some(existing) = style_to_class.get(css) {
-                existing.clone()
-            } else {
-                let name = format!("page_speed_{next_id}");
-                next_id = next_id.saturating_add(1);
-                style_to_class.insert(css, name.clone());
-                ordered_rules.push((name.clone(), css));
-                name
-            };
-            extracted_style_attr = Some((a_idx, class_name));
-            break;
-        }
-
-        let Some((style_idx, new_class)) = extracted_style_attr else {
-            continue;
-        };
-
-        // Check if this tag already has exact `class="..."` attribute(s).
-        let mut existing_classes: Vec<&str> = Vec::new();
-        let mut class_attr_indices: Vec<usize> = Vec::new();
-        for (a_idx, attr) in attrs.iter().enumerate() {
-            let attr_name = &html[attr.name_span.clone()];
-            if attr_name.eq_ignore_ascii_case("class")
-                && let Some(val) = &attr.value
-                && val.quote == Quote::Double
-            {
-                existing_classes.push(&html[val.value_span.clone()]);
-                class_attr_indices.push(a_idx);
-            }
-        }
-
-        if class_attr_indices.is_empty() {
-            // Simple replacement of `style="..."` with `class="page_speed_N"`.
-            let style_span = &attrs[style_idx].span;
-            let mut rebuilt = String::with_capacity(span.len() + new_class.len());
-            rebuilt.push_str(&html[span.start..style_span.start]);
-            rebuilt.push_str("class=\"");
-            rebuilt.push_str(&new_class);
-            rebuilt.push('"');
-            rebuilt.push_str(&html[style_span.end..span.end]);
-            tag_rewrites.insert(idx, rebuilt);
-        } else {
-            // Consolidate existing `class="..."` attributes with the new `page_speed_N` class at
-            // the end of the tag, preserving all other attributes (including `ng-class`, `:class`,
-            // `v-bind:class`, `data-*-class`).
-            let mut rebuilt = String::with_capacity(span.len() + new_class.len() + 16);
-            rebuilt.push('<');
-            rebuilt.push_str(&html[name_span.clone()]);
-            for (a_idx, attr) in attrs.iter().enumerate() {
-                if a_idx == style_idx || class_attr_indices.contains(&a_idx) {
+            Token::StartTag {
+                span,
+                name_span,
+                attrs,
+                self_closing,
+            } => {
+                let tag = &html[name_span.clone()];
+                let enters_foreign = is_foreign_root(tag);
+                if enters_foreign && !*self_closing {
+                    foreign_depth = foreign_depth.saturating_add(1);
+                }
+                if foreign_depth > 0 || enters_foreign {
                     continue;
                 }
-                rebuilt.push(' ');
-                rebuilt.push_str(&html[attr.span.clone()]);
-            }
-            rebuilt.push_str(" class=\"");
-            for (c_i, cls) in existing_classes.iter().enumerate() {
-                if c_i > 0 {
-                    rebuilt.push(' ');
+
+                // Single O(a) pass: find the first `style` attribute and the first `class`
+                // attribute. In HTML5, duplicate attributes after the first are ignored by the
+                // browser, so we must never promote a later duplicate `style` or `class`.
+                let mut first_style_idx: Option<usize> = None;
+                let mut first_class_idx: Option<usize> = None;
+
+                for (a_idx, attr) in attrs.iter().enumerate() {
+                    let attr_name = &html[attr.name_span.clone()];
+                    if first_style_idx.is_none() && attr_name.eq_ignore_ascii_case("style") {
+                        first_style_idx = Some(a_idx);
+                    } else if first_class_idx.is_none() && attr_name.eq_ignore_ascii_case("class") {
+                        first_class_idx = Some(a_idx);
+                    }
+                    if first_style_idx.is_some() && first_class_idx.is_some() {
+                        break;
+                    }
                 }
-                rebuilt.push_str(cls);
+
+                let Some(style_idx) = first_style_idx else {
+                    continue;
+                };
+                let style_attr = &attrs[style_idx];
+                let Some(style_val) = &style_attr.value else {
+                    continue;
+                };
+                if style_val.quote != Quote::Double {
+                    continue;
+                }
+                let css = &html[style_val.value_span.clone()];
+                if !is_safe_inline_css_value(css) {
+                    continue;
+                }
+
+                let new_class = if let Some(existing) = style_to_class.get(css) {
+                    existing.clone()
+                } else {
+                    let name = format!("page_speed_{next_id}");
+                    next_id = next_id.saturating_add(1);
+                    style_to_class.insert(css, name.clone());
+                    ordered_rules.push((name.clone(), css));
+                    name
+                };
+
+                let rewritten = splice_tag_style_and_class(
+                    html,
+                    span.clone(),
+                    &style_attr.span,
+                    first_class_idx.map(|c_idx| &attrs[c_idx]),
+                    &new_class,
+                );
+                tag_rewrites.insert(idx, rewritten);
             }
-            if !existing_classes.is_empty() {
-                rebuilt.push(' ');
-            }
-            rebuilt.push_str(&new_class);
-            rebuilt.push('"');
-            if *self_closing {
-                rebuilt.push_str("/>");
-            } else {
-                rebuilt.push('>');
-            }
-            tag_rewrites.insert(idx, rebuilt);
+            _ => {}
         }
     }
 
@@ -186,7 +167,119 @@ pub fn inline_css_with_limits(html: &str, limits: &Limits) -> Result<String, Pag
     Ok(out)
 }
 
-fn token_span(tok: &Token) -> std::ops::Range<usize> {
+/// Performs minimal span-level splicing on a start tag without rebuilding unrelated attributes.
+///
+/// - When no existing `class` attribute is present, replaces `style="..."` in-place with
+///   `class="page_speed_N"`.
+/// - When an existing first `class` attribute is present (double-quoted, single-quoted, unquoted,
+///   or bare boolean), appends `page_speed_N` to that attribute and deletes the `style="..."`
+///   attribute (plus at most one adjacent HTML space).
+fn splice_tag_style_and_class(
+    html: &str,
+    tag_span: Range<usize>,
+    style_span: &Range<usize>,
+    first_class: Option<&scanner::Attr>,
+    new_class: &str,
+) -> String {
+    let Some(class_attr) = first_class else {
+        let mut out = String::with_capacity(tag_span.len() + new_class.len());
+        out.push_str(&html[tag_span.start..style_span.start]);
+        out.push_str("class=\"");
+        out.push_str(new_class);
+        out.push('"');
+        out.push_str(&html[style_span.end..tag_span.end]);
+        return out;
+    };
+
+    let bytes = html.as_bytes();
+    // Compute removal range for `style="..."`, eating preceding HTML spaces so we do not leave
+    // double spaces, while never crossing into the previous attribute's bytes.
+    let mut remove_start = style_span.start;
+    while remove_start > tag_span.start && scanner::is_html_space(bytes[remove_start - 1]) {
+        remove_start -= 1;
+    }
+    // If `style` came directly after another attribute without whitespace and is followed by
+    // whitespace, keep separation between surrounding attributes intact.
+    let remove_end = style_span.end;
+    let style_replacement = if remove_start < style_span.start
+        && remove_end < tag_span.end
+        && !scanner::is_html_space(bytes[remove_end])
+        && bytes[remove_end] != b'>'
+        && bytes[remove_end] != b'/'
+    {
+        " "
+    } else {
+        ""
+    };
+
+    // Compute replacement for the first `class` attribute.
+    let class_span = class_attr.span.clone();
+    let class_replacement = match &class_attr.value {
+        Some(val) => {
+            let existing = &html[val.value_span.clone()];
+            match val.quote {
+                Quote::Double => {
+                    if existing.trim().is_empty() {
+                        format!("{}=\"{new_class}\"", &html[class_attr.name_span.clone()])
+                    } else {
+                        format!(
+                            "{}=\"{existing} {new_class}\"",
+                            &html[class_attr.name_span.clone()]
+                        )
+                    }
+                }
+                Quote::Single => {
+                    if existing.trim().is_empty() {
+                        format!("{}='{new_class}'", &html[class_attr.name_span.clone()])
+                    } else {
+                        format!("{}='{existing} {new_class}'", &html[class_attr.name_span.clone()])
+                    }
+                }
+                Quote::Unquoted => {
+                    // An unquoted attribute value cannot contain whitespace, so re-quote with `"`
+                    // (or `'` if the existing unquoted value contains `"`).
+                    let name = &html[class_attr.name_span.clone()];
+                    if existing.is_empty() {
+                        format!("{name}=\"{new_class}\"")
+                    } else if !existing.contains('"') {
+                        format!("{name}=\"{existing} {new_class}\"")
+                    } else if !existing.contains('\'') {
+                        format!("{name}='{existing} {new_class}'")
+                    } else {
+                        // Contains both quote styles; bail out safely by leaving tag untouched.
+                        return html[tag_span].to_owned();
+                    }
+                }
+            }
+        }
+        None => format!("{}=\"{new_class}\"", &html[class_attr.name_span.clone()]),
+    };
+
+    let style_edit = (remove_start..remove_end, style_replacement.to_owned());
+    let class_edit = (class_span, class_replacement);
+
+    // Ensure edits do not overlap (e.g. if `remove_start` backed into `class_span`, clamp it).
+    let (first, second) = if class_edit.0.start < style_edit.0.start {
+        let clamped_start = style_edit.0.start.max(class_edit.0.end);
+        (class_edit, (clamped_start..style_edit.0.end, style_edit.1))
+    } else {
+        (style_edit, class_edit)
+    };
+
+    let mut out = String::with_capacity(tag_span.len() + new_class.len() + 8);
+    out.push_str(&html[tag_span.start..first.0.start]);
+    out.push_str(&first.1);
+    out.push_str(&html[first.0.end..second.0.start]);
+    out.push_str(&second.1);
+    out.push_str(&html[second.0.end..tag_span.end]);
+    out
+}
+
+fn is_foreign_root(tag: &str) -> bool {
+    tag.eq_ignore_ascii_case("svg") || tag.eq_ignore_ascii_case("math")
+}
+
+fn token_span(tok: &Token) -> Range<usize> {
     match tok {
         Token::Doctype(s)
         | Token::Comment { span: s, .. }
@@ -198,13 +291,25 @@ fn token_span(tok: &Token) -> std::ops::Range<usize> {
 }
 
 /// Validates that an inline CSS declaration list can safely live inside `<style>.cls{ ... }</style>`.
+///
+/// Rejects:
+/// - empty or whitespace-only declarations;
+/// - NUL bytes, CSS comments (`/*`, `*/`), CSS escape backslashes (`\`), HTML character references
+///   (`&`, which decode in attributes but stay literal inside `<style>`), braces (`{`, `}`), and
+///   angle brackets (`<`, `>`);
+/// - `</style`, `<!--`, `-->`, `@import`;
+/// - unbalanced single quotes, double quotes, or parentheses.
 fn is_safe_inline_css_value(css: &str) -> bool {
     if css.trim().is_empty() {
         return false;
     }
 
     let bytes = css.as_bytes();
-    if bytes.contains(&0) {
+    if bytes.contains(&0)
+        || bytes.contains(&b'&')
+        || bytes.contains(&b'\\')
+        || bytes.windows(2).any(|w| w == b"/*" || w == b"*/")
+    {
         return false;
     }
 
@@ -219,17 +324,8 @@ fn is_safe_inline_css_value(css: &str) -> bool {
     let mut in_single = false;
     let mut in_double = false;
     let mut paren_depth: usize = 0;
-    let mut escaped = false;
 
     for &b in bytes {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        if b == b'\\' {
-            escaped = true;
-            continue;
-        }
         if in_single {
             if b == b'\'' {
                 in_single = false;
@@ -257,7 +353,7 @@ fn is_safe_inline_css_value(css: &str) -> bool {
         }
     }
 
-    !escaped && !in_single && !in_double && paren_depth == 0
+    !in_single && !in_double && paren_depth == 0
 }
 
 fn max_existing_page_speed_id(html: &str) -> u64 {

@@ -27,9 +27,10 @@ use laravel_rust_page_speed::core::api::{
 };
 use laravel_rust_page_speed::{
     ApiCircuitBreaker, ApiETag, ApiHealthCheck, ApiPerformanceHeaders, ApiResponseCache,
-    ApiResponseCompression, ApiSecurityHeaders, CollapseWhitespace, DeferJavascript, ElideAttributes,
-    InlineCss, InsertDnsPrefetch, MinifyJson, PageSpeedConfig, PageSpeedPipeline, PageSpeedServiceProvider,
-    Pipeline, QueryCount, RemoveComments, RemoveQuotes, SkipPageSpeed, TrimUrls,
+    ApiResponseCompression, ApiSecurityHeaders, CacheUserId, CollapseWhitespace, DeferJavascript,
+    ElideAttributes, InlineCss, InsertDnsPrefetch, MinifyJson, PageSpeedConfig, PageSpeedPipeline,
+    PageSpeedServiceProvider, Pipeline, QueryCount, RemoveComments, RemoveQuotes, RouteName, SkipPageSpeed,
+    TrimUrls,
 };
 
 fn test_app() -> (tempfile::TempDir, ApplicationBuilder) {
@@ -426,7 +427,15 @@ async fn debug_metrics_and_api_middlewares_work_end_to_end() {
         })
         .create();
 
-    app.get("/debug-html").await.assert_ok();
+    let debug_res = app.get("/debug-html").await;
+    debug_res.assert_ok();
+    let debug_body = debug_res.text();
+    assert!(debug_body.len() < SAMPLE_HTML.len());
+    assert!(!debug_body.contains("<!-- comment -->"));
+    assert_eq!(
+        debug_res.header("content-length"),
+        Some(debug_body.len().to_string().as_str())
+    );
 
     let min_res = app.get("/api/minify").await;
     min_res.assert_ok();
@@ -505,4 +514,379 @@ async fn debug_metrics_and_api_middlewares_work_end_to_end() {
     let health_json: serde_json::Value = serde_json::from_str(&health.text()).expect("json");
     assert_eq!(health_json["status"], "healthy");
     assert_eq!(health_json["checks"]["db"]["status"], "ok");
+}
+
+#[tokio::test]
+async fn api_cache_enforces_isolation_rfc9111_and_preserves_security_headers() {
+    let cache = ResponseCache::new(64);
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_public = Arc::clone(&hits);
+    let hits_user = Arc::clone(&hits);
+    let hits_vary = Arc::clone(&hits);
+    let hits_private = Arc::clone(&hits);
+    let hits_set_cookie = Arc::clone(&hits);
+    let hits_partial = Arc::clone(&hits);
+
+    let (_dir, builder) = test_app();
+    let app = builder
+        .with_config(|cfg, _| {
+            if let Some(ps) = cfg.get_mut::<PageSpeedConfig>() {
+                ps.api_cache_enabled = true;
+                ps.api_cache_vary_headers = vec!["Accept-Language".to_owned()];
+            }
+        })
+        .with_routing(move |routes, _| {
+            let cache_mw = ApiResponseCache::new(cache.clone());
+            let hp = Arc::clone(&hits_public);
+            let hv = Arc::clone(&hits_vary);
+            let hpriv = Arc::clone(&hits_private);
+            let hsc = Arc::clone(&hits_set_cookie);
+            let hpart = Arc::clone(&hits_partial);
+
+            routes.routes(move |route| {
+                route
+                    .get("/api/public", move || {
+                        let hp = Arc::clone(&hp);
+                        async move {
+                            let n = hp.fetch_add(1, Ordering::SeqCst) + 1;
+                            let mut r = json_response(serde_json::json!({ "n": n }));
+                            r.headers_mut().insert(
+                                header::X_CONTENT_TYPE_OPTIONS,
+                                HeaderValue::from_static("nosniff"),
+                            );
+                            r
+                        }
+                    })
+                    .middleware(cache_mw.clone());
+
+                route
+                    .get("/api/vary-uncovered", move || {
+                        let hv = Arc::clone(&hv);
+                        async move {
+                            let n = hv.fetch_add(1, Ordering::SeqCst) + 1;
+                            let mut r = json_response(serde_json::json!({ "n": n }));
+                            r.headers_mut()
+                                .insert(header::VARY, HeaderValue::from_static("X-Custom-Tenant"));
+                            r
+                        }
+                    })
+                    .middleware(cache_mw.clone());
+
+                route
+                    .get("/api/private", move || {
+                        let hpriv = Arc::clone(&hpriv);
+                        async move {
+                            let n = hpriv.fetch_add(1, Ordering::SeqCst) + 1;
+                            let mut r = json_response(serde_json::json!({ "n": n }));
+                            r.headers_mut().insert(
+                                header::CACHE_CONTROL,
+                                HeaderValue::from_static("private, max-age=60"),
+                            );
+                            r
+                        }
+                    })
+                    .middleware(cache_mw.clone());
+
+                route
+                    .get("/api/set-cookie", move || {
+                        let hsc = Arc::clone(&hsc);
+                        async move {
+                            let n = hsc.fetch_add(1, Ordering::SeqCst) + 1;
+                            let mut r = json_response(serde_json::json!({ "n": n }));
+                            r.headers_mut()
+                                .insert(header::SET_COOKIE, HeaderValue::from_static("sid=abc; HttpOnly"));
+                            r
+                        }
+                    })
+                    .middleware(cache_mw.clone());
+
+                route
+                    .get("/api/partial", move || {
+                        let hpart = Arc::clone(&hpart);
+                        async move {
+                            let n = hpart.fetch_add(1, Ordering::SeqCst) + 1;
+                            let mut r = json_response(serde_json::json!({ "n": n }));
+                            *r.status_mut() = StatusCode::PARTIAL_CONTENT;
+                            r
+                        }
+                    })
+                    .middleware(cache_mw);
+            });
+        })
+        .create();
+
+    // 1. Public response cached; security headers preserved on HIT.
+    let p1 = app.get("/api/public").header("Origin", "https://a.example").await;
+    assert_eq!(p1.header("x-cache-status"), Some("MISS"));
+    let p2 = app.get("/api/public").header("Origin", "https://a.example").await;
+    assert_eq!(p2.header("x-cache-status"), Some("HIT"));
+    assert_eq!(p2.text(), p1.text());
+    assert_eq!(p2.header("x-content-type-options"), Some("nosniff"));
+
+    // 2. Different Origin gets its own cache key (no cross-origin poisoning).
+    let p_other_origin = app.get("/api/public").header("Origin", "https://b.example").await;
+    assert_eq!(p_other_origin.header("x-cache-status"), Some("MISS"));
+    assert_ne!(p_other_origin.text(), p1.text());
+
+    // 3. Cookie or Authorization requests bypass cache completely.
+    let cookie_res = app.get("/api/public").header("Cookie", "session=secret").await;
+    assert!(cookie_res.header("x-cache-status").is_none());
+    let auth_res = app.get("/api/public").header("Authorization", "Bearer tok").await;
+    assert!(auth_res.header("x-cache-status").is_none());
+
+    // 4. Request `Cache-Control: no-cache` bypasses cache.
+    let bypass = app
+        .get("/api/public")
+        .header("Origin", "https://a.example")
+        .header("Cache-Control", "no-cache")
+        .await;
+    assert!(bypass.header("x-cache-status").is_none());
+
+    // 5. Response with uncovered Vary, `private`, `Set-Cookie`, or 206 is never stored.
+    let v1 = app.get("/api/vary-uncovered").await;
+    let v2 = app.get("/api/vary-uncovered").await;
+    assert!(v1.header("x-cache-status").is_none());
+    assert_ne!(v1.text(), v2.text());
+
+    let pr1 = app.get("/api/private").await;
+    let pr2 = app.get("/api/private").await;
+    assert!(pr1.header("x-cache-status").is_none());
+    assert_ne!(pr1.text(), pr2.text());
+
+    let sc1 = app.get("/api/set-cookie").await;
+    let sc2 = app.get("/api/set-cookie").await;
+    assert!(sc1.header("x-cache-status").is_none());
+    assert_ne!(sc1.text(), sc2.text());
+
+    let pt1 = app.get("/api/partial").await;
+    let pt2 = app.get("/api/partial").await;
+    assert!(pt1.header("x-cache-status").is_none());
+    assert_ne!(pt1.text(), pt2.text());
+
+    // 6. Per-user mode isolates users and bypasses when CacheUserId is missing.
+    #[derive(Clone, Copy)]
+    struct InjectUserFromHeader;
+    impl laravel::http::Middleware for InjectUserFromHeader {
+        async fn handle(
+            &self,
+            mut request: laravel::http::Request,
+            next: laravel::http::Next,
+        ) -> laravel::Result<Response> {
+            if let Some(uid) = request
+                .headers()
+                .get("x-test-user")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+            {
+                request.extensions_mut().insert(CacheUserId(uid));
+            }
+            Ok(next.run(request).await)
+        }
+    }
+
+    let user_cache = ResponseCache::new(32);
+    let (_dir_u, builder_u) = test_app();
+    let app_u = builder_u
+        .with_config(|cfg, _| {
+            if let Some(ps) = cfg.get_mut::<PageSpeedConfig>() {
+                ps.api_cache_enabled = true;
+                ps.api_cache_per_user = true;
+                ps.api_cache_authenticated = true;
+            }
+        })
+        .with_routing(move |routes, _| {
+            let hu = Arc::clone(&hits_user);
+            let cmw = ApiResponseCache::new(user_cache.clone());
+            routes.routes(move |route| {
+                route
+                    .get("/api/me", move || {
+                        let hu = Arc::clone(&hu);
+                        async move {
+                            let n = hu.fetch_add(1, Ordering::SeqCst) + 1;
+                            let mut r = json_response(serde_json::json!({ "n": n }));
+                            r.headers_mut().insert(
+                                header::CACHE_CONTROL,
+                                HeaderValue::from_static("private, max-age=60"),
+                            );
+                            r
+                        }
+                    })
+                    .middleware((InjectUserFromHeader, cmw));
+            });
+        })
+        .create();
+
+    // Missing CacheUserId -> bypass (never shares a guest bucket)
+    let g1 = app_u.get("/api/me").await;
+    let g2 = app_u.get("/api/me").await;
+    assert!(g1.header("x-cache-status").is_none());
+    assert_ne!(g1.text(), g2.text());
+
+    // User A and User B get isolated cache entries even with Cookie header present
+    let a1 = app_u
+        .get("/api/me")
+        .header("Cookie", "sid=a")
+        .header("x-test-user", "alice")
+        .await;
+    assert_eq!(a1.header("x-cache-status"), Some("MISS"));
+    let a2 = app_u
+        .get("/api/me")
+        .header("Cookie", "sid=a")
+        .header("x-test-user", "alice")
+        .await;
+    assert_eq!(a2.header("x-cache-status"), Some("HIT"));
+    assert_eq!(a2.text(), a1.text());
+
+    let b1 = app_u
+        .get("/api/me")
+        .header("Cookie", "sid=b")
+        .header("x-test-user", "bob")
+        .await;
+    assert_eq!(b1.header("x-cache-status"), Some("MISS"));
+    assert_ne!(b1.text(), a1.text());
+}
+
+#[tokio::test]
+async fn api_guards_etag_policy_circuit_config_route_scope_slow_perf_and_csp_work() {
+    #[derive(Clone, Copy)]
+    struct InjectRouteName(&'static str);
+    impl laravel::http::Middleware for InjectRouteName {
+        async fn handle(
+            &self,
+            mut request: laravel::http::Request,
+            next: laravel::http::Next,
+        ) -> laravel::Result<Response> {
+            request.extensions_mut().insert(RouteName(self.0.to_owned()));
+            Ok(next.run(request).await)
+        }
+    }
+
+    let (_dir, builder) = test_app();
+    let app = builder
+        .with_config(|cfg, _| {
+            if let Some(ps) = cfg.get_mut::<PageSpeedConfig>() {
+                ps.api_slow_request_threshold = 0;
+                ps.api_circuit_breaker_enabled = true;
+                ps.api_circuit_breaker_threshold = 1;
+                ps.api_circuit_breaker_scope = "route".to_owned();
+            }
+        })
+        .with_routing(|routes, _| {
+            let cb_from_cfg = ApiCircuitBreaker::from_config();
+            routes.routes(move |route| {
+                // ApiETag must preserve an explicit `no-cache, private` Cache-Control policy.
+                route
+                    .get("/api/etag-nocache", || async {
+                        let mut r = json_response(serde_json::json!({ "ok": true }));
+                        r.headers_mut().insert(
+                            header::CACHE_CONTROL,
+                            HeaderValue::from_static("no-cache, private"),
+                        );
+                        r
+                    })
+                    .middleware(ApiETag);
+
+                // MinifyJson must skip responses with `Cache-Control: no-transform` or `ETag`.
+                route
+                    .get("/api/minify-guarded", || async {
+                        let mut r = Response::new("{\n  \"keep\": 1\n}");
+                        r.headers_mut()
+                            .insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+                        r.headers_mut()
+                            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-transform"));
+                        r
+                    })
+                    .middleware(MinifyJson);
+
+                // Compression must skip responses to credentialed requests without `public`.
+                route
+                    .get("/api/compress-secret", || async {
+                        let payload: Vec<_> = (0..50)
+                            .map(|i| serde_json::json!({ "id": i, "secret": "sensitive-token-value" }))
+                            .collect();
+                        json_response(serde_json::Value::Array(payload))
+                    })
+                    .middleware(ApiResponseCompression);
+
+                // Slow request performance warning.
+                route
+                    .get("/api/slow", || async {
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                        json_response(serde_json::json!({ "ok": true }))
+                    })
+                    .middleware(ApiPerformanceHeaders);
+
+                // Circuit breaker configured dynamically from PageSpeedConfig with RouteName scope.
+                route
+                    .get("/api/named-fail", || async {
+                        let mut r = json_response(serde_json::json!({ "err": true }));
+                        *r.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
+                        r
+                    })
+                    .middleware((InjectRouteName("orders.show"), cb_from_cfg));
+
+                // HTML InlineCss & PageSpeedPipeline respect CSP style-src-attr/elem and meta hashes.
+                route
+                    .get("/csp-style-split", || async {
+                        let mut r = html_response(
+                            "<!DOCTYPE html><html><head></head><body><div style=\"color: red;\">A</div></body></html>",
+                        );
+                        r.headers_mut().insert(
+                            header::CONTENT_SECURITY_POLICY,
+                            HeaderValue::from_static("style-src-attr 'none'; style-src-elem 'unsafe-inline'"),
+                        );
+                        r
+                    })
+                    .middleware(PageSpeedPipeline::default());
+
+                route
+                    .get("/csp-meta-hash", || async {
+                        html_response(
+                            "<!DOCTYPE html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'sha256-abc'\"></head><body><!-- keep --><script>// keep\nvar x=1;</script></body></html>",
+                        )
+                    })
+                    .middleware(PageSpeedPipeline::default());
+            });
+        })
+        .create();
+
+    let etag_res = app.get("/api/etag-nocache").await;
+    assert_eq!(etag_res.header("cache-control"), Some("no-cache, private"));
+    // Quoted comma/wildcard in If-None-Match must NOT return 304.
+    let no_304 = app
+        .get("/api/etag-nocache")
+        .header("If-None-Match", "\"a,*,b\"")
+        .await;
+    assert_eq!(no_304.status(), 200);
+
+    let guarded_min = app.get("/api/minify-guarded").await;
+    assert_eq!(guarded_min.text(), "{\n  \"keep\": 1\n}");
+
+    let comp_cred = app
+        .get("/api/compress-secret")
+        .header("Accept-Encoding", "gzip")
+        .header("Cookie", "sid=123")
+        .await;
+    assert!(comp_cred.header("content-encoding").is_none());
+
+    let slow = app.get("/api/slow").await;
+    assert_eq!(
+        slow.header("x-performance-warning"),
+        Some("Slow request detected")
+    );
+
+    let cb1 = app.get("/api/named-fail").await;
+    assert_eq!(cb1.status(), 500);
+    assert_eq!(cb1.header("x-circuit-breaker-id"), Some("orders.show"));
+    let cb2 = app.get("/api/named-fail").await;
+    assert_eq!(cb2.status(), 503);
+    assert_eq!(cb2.header("x-circuit-breaker-state"), Some("open"));
+
+    let csp_split = app.get("/csp-style-split").await;
+    assert!(csp_split.text().contains("style=\"color: red;\""));
+    assert!(!csp_split.text().contains("<style>"));
+
+    let csp_meta = app.get("/csp-meta-hash").await;
+    assert!(csp_meta.text().contains("<!-- keep -->"));
+    assert!(csp_meta.text().contains("// keep"));
 }
