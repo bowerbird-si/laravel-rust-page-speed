@@ -1,0 +1,20 @@
+[package]
+name = "laravel-rust-page-speed"
+description = "Rust port of renatomarinho/laravel-page-speed: HTML optimization and API performance middleware for Laravel for Rust. Community package, not affiliated with Laravel."
+documentation = "https://docs.rs/laravel-rust-page-speed"
+readme = "README.md"
+keywords = ["laravel", "page-speed", "laravel-page-speed", "renatomarinho", "minify"]
+categories = ["web-programming"]
+include = ["src/**", "examples/**", "README.md", "LICENSE", "NOTICE", "Cargo.toml"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

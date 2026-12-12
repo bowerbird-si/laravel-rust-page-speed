@@ -1,0 +1,13 @@
+{
+    "name": "bowerbird-si/laravel-rust-page-speed-conformance",
+    "description": "The PHP oracle for laravel-rust-page-speed's conformance fixtures.",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": "^8.4",
+        "renatomarinho/laravel-page-speed": "v4.4.4"
+    },
+    "config": {
+        "sort-packages": true
+    }
+}
