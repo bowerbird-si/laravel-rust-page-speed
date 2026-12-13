@@ -18,7 +18,7 @@ authors.workspace = true
 http-body = "1"
 http-body-util = "0.1"
 laravel-rust = { workspace = true }
-laravel-rust-page-speed-core = { version = "0.1.0", path = "../laravel-rust-page-speed-core" }
+laravel-rust-page-speed-core = { version = "0.1.1", path = "../laravel-rust-page-speed-core" }
 serde_json = "1.0.157"
 tracing = "0.1"
 

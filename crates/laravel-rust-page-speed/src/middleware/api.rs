@@ -12,9 +12,9 @@ use laravel::axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use laravel::http::{Middleware, Next, Request, Response, header};
 use laravel_rust_page_speed_core::api::cache::now_secs;
 use laravel_rust_page_speed_core::api::{
-    ApplicationInfo, CachedResponse, CircuitBreaker, CircuitBreakerConfig, CircuitSnapshot, CircuitState,
-    EtagAlgorithm, HealthChecker, ResponseCache, accepts_gzip, build_dynamic_path_tags,
-    compress_gzip_if_smaller, compute_etag, etag_matches_headers, minify_json_with_limits,
+    ApplicationInfo, CachedResponseBytes, CircuitBreaker, CircuitBreakerConfig, CircuitSnapshot,
+    CircuitState, EtagAlgorithm, HealthChecker, ResponseCache, accepts_gzip, build_dynamic_path_tags,
+    compress_gzip_if_smaller, compute_etag, etag_matches_header_bytes, minify_json_with_limits,
     security_headers_for,
 };
 use laravel_rust_page_speed_core::{
@@ -118,11 +118,11 @@ impl Middleware for ApiETag {
         let config = current_config();
         let path = request.path().to_owned();
         let is_get = request.method().as_str().eq_ignore_ascii_case("GET");
-        let if_none_match_values: Vec<String> = request
+        let if_none_match_values: Vec<HeaderValue> = request
             .headers()
             .get_all(header::IF_NONE_MATCH)
             .iter()
-            .filter_map(|v| v.to_str().ok().map(str::to_owned))
+            .cloned()
             .collect();
 
         let mut response = next.run(request).await;
@@ -162,9 +162,10 @@ impl Middleware for ApiETag {
             parts.headers.insert(header::ETAG, val);
         }
 
-        if !if_none_match_values.is_empty()
-            && etag_matches_headers(if_none_match_values.iter().map(String::as_str), &etag)
-        {
+        if etag_matches_header_bytes(
+            if_none_match_values.iter().map(HeaderValue::as_bytes),
+            etag.as_bytes(),
+        ) {
             parts.status = StatusCode::NOT_MODIFIED;
             parts.headers.remove(header::CONTENT_LENGTH);
             parts.headers.remove(header::CONTENT_TYPE);
@@ -503,7 +504,7 @@ impl Middleware for ApiResponseCache {
             let is_isolated_per_user = cache_cfg.per_user && user_id.is_some();
             let cache_key = build_cache_key(&request, &cache_cfg, user_id.as_deref());
 
-            if let Some(cached) = store.get(&cache_key) {
+            if let Some(cached) = store.get_bytes(&cache_key) {
                 if cache_cfg.track_metrics {
                     store.record_hit();
                 }
@@ -539,15 +540,9 @@ impl Middleware for ApiResponseCache {
 
             let saved_headers = collect_cacheable_headers(&parts.headers);
 
-            store.put(
+            store.put_bytes(
                 cache_key,
-                CachedResponse {
-                    body: bytes.clone(),
-                    status: parts.status.as_u16(),
-                    headers: saved_headers,
-                    cached_at_secs: 0,
-                    expires_at_secs: 0,
-                },
+                CachedResponseBytes::new(bytes.clone(), parts.status.as_u16(), saved_headers),
                 &tags,
                 Duration::from_secs(effective_ttl),
             );
@@ -664,14 +659,16 @@ fn response_is_cacheable(
     true
 }
 
-fn collect_cacheable_headers(headers: &HeaderMap) -> Vec<(String, String)> {
-    const HOP_BY_HOP_OR_TRANSIENT: [&str; 13] = [
+fn collect_cacheable_headers(headers: &HeaderMap) -> Vec<(String, Vec<u8>)> {
+    const HOP_BY_HOP_OR_TRANSIENT: &[&str] = &[
         "set-cookie",
         "connection",
         "keep-alive",
         "proxy-authenticate",
         "proxy-authorization",
+        "proxy-connection",
         "te",
+        "trailer",
         "trailers",
         "transfer-encoding",
         "upgrade",
@@ -681,20 +678,20 @@ fn collect_cacheable_headers(headers: &HeaderMap) -> Vec<(String, String)> {
         "x-cache-time",
     ];
 
-    let mut saved = Vec::new();
-    for (name, value) in headers {
-        let lower = name.as_str();
-        if HOP_BY_HOP_OR_TRANSIENT
-            .iter()
-            .any(|skip| lower.eq_ignore_ascii_case(skip))
-        {
-            continue;
-        }
-        if let Ok(s) = value.to_str() {
-            saved.push((lower.to_owned(), s.to_owned()));
-        }
-    }
-    saved
+    let connection_options: std::collections::HashSet<_> = headers
+        .get_all(header::CONNECTION)
+        .iter()
+        .flat_map(|value| value.as_bytes().split(|&byte| byte == b','))
+        .filter_map(|option| HeaderName::from_bytes(option.trim_ascii()).ok())
+        .collect();
+
+    headers
+        .iter()
+        .filter(|(name, _)| {
+            !HOP_BY_HOP_OR_TRANSIENT.contains(&name.as_str()) && !connection_options.contains(*name)
+        })
+        .map(|(name, value)| (name.as_str().to_owned(), value.as_bytes().to_vec()))
+        .collect()
 }
 
 /// Caps the configured TTL by the response's `s-maxage` (for shared entries) or `max-age`
@@ -775,13 +772,13 @@ fn build_cache_key(
     format!("laravel_page_speed:api:{}", hash.trim_matches('"'))
 }
 
-fn response_from_cache(cached: CachedResponse) -> Response {
+fn response_from_cache(cached: CachedResponseBytes) -> Response {
     let status = StatusCode::from_u16(cached.status).unwrap_or(StatusCode::OK);
     let mut http_res = laravel::axum::http::Response::new(Body::from(cached.body));
     *http_res.status_mut() = status;
 
     for (k, v) in &cached.headers {
-        if let (Ok(name), Ok(val)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_str(v)) {
+        if let (Ok(name), Ok(val)) = (HeaderName::from_bytes(k.as_bytes()), HeaderValue::from_bytes(v)) {
             http_res.headers_mut().append(name, val);
         }
     }

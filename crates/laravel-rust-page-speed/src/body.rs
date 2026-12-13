@@ -1,4 +1,4 @@
-//! Stream-safe, bounded HTTP response body reading with lossless frame replay.
+//! Stream-safe, bounded HTTP response body reading with lossless payload replay.
 
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -15,7 +15,7 @@ pub(crate) enum ReadOutcome {
     /// Entire body was read cleanly with no trailers and within `max_bytes`.
     Buffered(Vec<u8>),
     /// Body was streamed (`exact()` unknown), exceeded `max_bytes`, or contained a trailer frame.
-    /// The returned `Body` preserves every byte and frame untouched.
+    /// The returned body coalesces buffered data and preserves the stopping frame and stream tail.
     Passthrough(Body),
 }
 
@@ -24,9 +24,9 @@ pub(crate) fn rebuild_response(parts: Parts, body: Body) -> Response {
     Response::from_http(laravel::axum::http::Response::from_parts(parts, body))
 }
 
-/// Reads `body` into memory ONLY if its exact size is known and does not exceed `max_bytes`,
-/// checking every frame against `max_bytes` and bailing out with lossless replay on overflow or
-/// trailers.
+/// Polls only bodies with an exact size hint within `max_bytes`, including exact-size streams.
+/// On overflow or trailers, replays the buffered bytes as a single data frame, then the
+/// stopping frame and the unpolled tail. A read error during buffering returns a Laravel error.
 pub(crate) async fn read_bounded(body: Body, max_bytes: u64) -> laravel::Result<ReadOutcome> {
     if !body.size_hint().exact().is_some_and(|size| size <= max_bytes) {
         return Ok(ReadOutcome::Passthrough(body));
@@ -118,5 +118,85 @@ impl http_body::Body for ReplayBody {
             Some(rest) => Pin::new(rest).poll_frame(cx),
             None => Poll::Ready(None),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        reason = "assert test setup and frames"
+    )]
+
+    use super::*;
+    use std::collections::VecDeque;
+    use std::io;
+
+    struct ExactBody(VecDeque<io::Result<Frame<Bytes>>>);
+
+    impl http_body::Body for ExactBody {
+        type Data = Bytes;
+        type Error = io::Error;
+
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<Option<io::Result<Frame<Bytes>>>> {
+            Poll::Ready(self.0.pop_front())
+        }
+
+        fn size_hint(&self) -> http_body::SizeHint {
+            http_body::SizeHint::with_exact(2)
+        }
+    }
+
+    fn data(byte: &'static [u8]) -> io::Result<Frame<Bytes>> {
+        Ok(Frame::data(Bytes::from_static(byte)))
+    }
+
+    fn upstream_error() -> io::Result<Frame<Bytes>> {
+        Err(io::Error::other("upstream failed"))
+    }
+
+    #[tokio::test]
+    async fn replay_coalesces_data_and_preserves_exact_trailers_and_tail_error() {
+        let mut trailers = HeaderMap::new();
+        trailers.append("x-digest", HeaderValue::from_static("first"));
+        trailers.append("x-digest", HeaderValue::from_bytes(b"\xff").unwrap());
+        trailers.insert("x-check", HeaderValue::from_static("ok"));
+
+        let body = Body::new(ExactBody(VecDeque::from([
+            data(b"a"),
+            data(b"b"),
+            Ok(Frame::trailers(trailers.clone())),
+            upstream_error(),
+        ])));
+        let ReadOutcome::Passthrough(mut replay) = read_bounded(body, 2).await.unwrap() else {
+            panic!("trailers should trigger passthrough");
+        };
+
+        assert_eq!(
+            replay.frame().await.unwrap().unwrap().into_data().unwrap(),
+            b"ab"[..]
+        );
+        assert_eq!(
+            replay.frame().await.unwrap().unwrap().into_trailers().unwrap(),
+            trailers
+        );
+        assert_eq!(
+            replay.frame().await.unwrap().unwrap_err().to_string(),
+            "upstream failed"
+        );
+        assert!(replay.frame().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn upstream_error_while_buffering_is_returned_as_a_laravel_error() {
+        let body = Body::new(ExactBody(VecDeque::from([data(b"a"), upstream_error()])));
+        let Err(error) = read_bounded(body, 2).await else {
+            panic!("buffering should fail on the upstream error");
+        };
+        assert_eq!(error.to_string(), "failed to read response body");
     }
 }

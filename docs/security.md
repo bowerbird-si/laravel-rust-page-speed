@@ -5,7 +5,7 @@ Trust boundaries, input size bounds, HTML/script safety invariants, and memory c
 ## What this package enforces
 
 - **No unsafe code:** Every library crate enables `#![forbid(unsafe_code)]` and denies `clippy::unwrap_used` and `clippy::expect_used`.
-- **Bounded response buffering:** Middleware checks `body.size_hint().exact() <= max_response_bytes` (default 2 MiB) before polling and enforces the same byte cap frame by frame. Bodies with unknown or oversized exact hints pass through without polling; bodies that exceed the byte limit or yield a trailer frame while reading replay the collected payload bytes and trailers unchanged (coalescing earlier data frames). Core functions enforce `Limits::max_input_bytes` and return `PageSpeedError::InputTooLarge` when exceeded.
+- **Bounded response buffering:** Middleware checks `body.size_hint().exact() <= max_response_bytes` (default 2 MiB) before polling and enforces the same byte cap frame by frame. Middleware skips polling bodies with unknown or oversized hints and may poll exact-size streams that fit the limit. On overflow or a trailer, it coalesces previously buffered bytes into a single data frame and then replays the stopping frame and remaining stream. An upstream error during buffering returns a Laravel error. Errors in the remaining stream propagate to the response body. Core functions enforce `Limits::max_input_bytes` and return `PageSpeedError::InputTooLarge` when exceeded.
 - **Linear-time scanners:** HTML, CSS, JavaScript, JSON, and wildcard skip scanners are hand-written linear-time passes with no regular-expression backtracking or per-comment lookahead.
 - **Markup and rawtext preservation:**
   - `inline_css` splices attributes in place without rebuilding unrelated attributes, skips foreign `<svg>`/`<math>` subtrees, requires a real `</head>` tag, and leaves any `style` attribute inline if its value contains CSS comments, entities, escapes, closing tags, braces, angle brackets, `@import`, NUL bytes, or unbalanced quotes/parentheses.
@@ -19,7 +19,12 @@ Trust boundaries, input size bounds, HTML/script safety invariants, and memory c
 
 - Escape all untrusted user input in templates before rendering HTML. PageSpeed transforms preserve HTML meaning; they are not an HTML sanitizer.
 - Configure trusted proxies in Laravel for Rust so `request.is_secure()` accurately reports HTTPS connections for `ApiSecurityHeaders` HSTS.
-- Protect or restrict `ApiHealthCheck` routes and set `api_health_include_app_info = false` if you do not want application metadata exposed publicly.
+- Restrict detailed `ApiHealthCheck` routes to trusted callers. On public routes set
+  `api_health_include_app_info = false` or `API_HEALTH_INCLUDE_APP_INFO=false` to omit application
+  metadata. The default is `true`.
+- Health checks serialize each probe's `CheckResult.message` as supplied, even when application
+  metadata is disabled. Put a short public-safe message such as "Database unavailable" in the
+  result, and log any underlying error separately to an internal sink.
 
 ## Threat model and vulnerability reporting
 

@@ -61,94 +61,86 @@ pub fn compute_etag(body: &[u8], algorithm: EtagAlgorithm) -> String {
 /// a quoted opaque tag (such as `"a,*,b"`) is never mistaken for the wildcard `*`.
 #[must_use]
 pub fn etag_matches(if_none_match: &str, etag: &str) -> bool {
-    let target = strip_weak_prefix(etag.trim());
-    let trimmed = if_none_match.trim();
-    if trimmed == "*" {
-        return true;
-    }
-
-    let bytes = trimmed.as_bytes();
-    let len = bytes.len();
-    let mut i = 0;
-
-    while i < len {
-        // Skip leading whitespace and commas between list elements.
-        while i < len && matches!(bytes[i], b' ' | b'\t' | b',') {
-            i += 1;
-        }
-        if i >= len {
-            break;
-        }
-
-        // Unquoted wildcard `*` as a standalone list item.
-        if bytes[i] == b'*' {
-            let mut j = i + 1;
-            while j < len && matches!(bytes[j], b' ' | b'\t') {
-                j += 1;
-            }
-            if j == len || bytes[j] == b',' {
-                return true;
-            }
-            // Malformed token: advance to next comma.
-            while i < len && bytes[i] != b',' {
-                i += 1;
-            }
-            continue;
-        }
-
-        // Optional weak prefix `W/` (case-sensitive per RFC 9110).
-        if bytes[i..].starts_with(b"W/") {
-            i += 2;
-        }
-
-        if i >= len || bytes[i] != b'"' {
-            // Malformed unquoted token: skip to next comma outside quotes.
-            while i < len && bytes[i] != b',' {
-                i += 1;
-            }
-            continue;
-        }
-
-        let start = i;
-        i += 1; // opening `"`
-        while i < len && bytes[i] != b'"' {
-            i += 1;
-        }
-        if i >= len {
-            // Unterminated quote: invalid entity-tag.
-            break;
-        }
-        let end = i + 1; // inclusive of closing `"`
-        i = end;
-
-        // Require separator (whitespace, comma, or EOF) after the closing quote.
-        let mut after = i;
-        while after < len && matches!(bytes[after], b' ' | b'\t') {
-            after += 1;
-        }
-        if after == len || bytes[after] == b',' {
-            if &trimmed[start..end] == target {
-                return true;
-            }
-            i = after;
-        } else {
-            while i < len && bytes[i] != b',' {
-                i += 1;
-            }
-        }
-    }
-
-    false
+    etag_matches_header_bytes([if_none_match.as_bytes()], etag.as_bytes())
 }
 
-/// Returns `true` if any `If-None-Match` header value in `headers` matches `etag`.
+/// Returns whether the combined `If-None-Match` fields weakly match `etag`.
 #[must_use]
 pub fn etag_matches_headers<'a>(headers: impl IntoIterator<Item = &'a str>, etag: &str) -> bool {
-    headers.into_iter().any(|hdr| etag_matches(hdr, etag))
+    etag_matches_header_bytes(headers.into_iter().map(str::as_bytes), etag.as_bytes())
 }
 
-fn strip_weak_prefix(tag: &str) -> &str {
-    tag.strip_prefix("W/").unwrap_or(tag)
+/// Evaluates the PHP `ApiETag` equivalent against raw HTTP header bytes per RFC 9110.
+///
+/// ```
+/// use laravel_rust_page_speed_core::api::etag_matches_header_bytes;
+///
+/// assert!(etag_matches_header_bytes([b"W/\"\xff\"".as_slice()], b"\"\xff\""));
+/// ```
+#[must_use]
+pub fn etag_matches_header_bytes<'a>(headers: impl IntoIterator<Item = &'a [u8]>, etag: &[u8]) -> bool {
+    let mut headers = headers.into_iter();
+    let Some(first) = headers.next() else {
+        return false;
+    };
+    if trim_ows(first) == b"*" {
+        return headers.next().is_none();
+    }
+
+    let target = strip_weak_prefix(trim_ows(etag));
+    let mut matched = false;
+    for field in std::iter::once(first).chain(headers) {
+        let Some(field_matches) = match_tag_list(field, target) else {
+            return false;
+        };
+        matched |= field_matches;
+    }
+    matched
+}
+
+fn match_tag_list(mut field: &[u8], target: &[u8]) -> Option<bool> {
+    let mut matched = false;
+    while !field.is_empty() {
+        field = trim_start(field, |byte| matches!(byte, b' ' | b'\t' | b','));
+        if field.is_empty() {
+            break;
+        }
+
+        let tag = strip_weak_prefix(field);
+        let opaque = tag.strip_prefix(b"\"")?;
+        let end = opaque.iter().position(|&byte| byte == b'"')?;
+        if !opaque[..end]
+            .iter()
+            .all(|&byte| matches!(byte, 0x21 | 0x23..=0x7e | 0x80..=0xff))
+        {
+            return None;
+        }
+        let (quoted, rest) = tag.split_at(end + 2);
+        matched |= quoted == target;
+
+        let rest = trim_ows(rest);
+        if rest.is_empty() {
+            break;
+        }
+        field = rest.strip_prefix(b",")?;
+    }
+    Some(matched)
+}
+
+fn trim_ows(bytes: &[u8]) -> &[u8] {
+    let is_ows = |byte| matches!(byte, b' ' | b'\t');
+    let bytes = trim_start(bytes, is_ows);
+    let end = bytes.iter().rposition(|&byte| !is_ows(byte)).map_or(0, |i| i + 1);
+    &bytes[..end]
+}
+
+fn trim_start(bytes: &[u8], skip: impl Fn(u8) -> bool) -> &[u8] {
+    let start = bytes.iter().position(|&byte| !skip(byte)).unwrap_or(bytes.len());
+    &bytes[start..]
+}
+
+fn strip_weak_prefix(tag: &[u8]) -> &[u8] {
+    tag.strip_prefix(b"W/").unwrap_or(tag)
 }
 
 /// Pure safe Rust RFC 1321 MD5 implementation (used only for non-cryptographic HTTP ETag parity).

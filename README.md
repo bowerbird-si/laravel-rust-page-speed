@@ -64,7 +64,7 @@ Every ability is listed in [`parity.toml`](https://github.com/bowerbird-si/larav
 
 ## Differences from PHP
 
-Every deliberate difference is recorded in [`parity.toml`](parity.toml) and summarized here:
+Every deliberate difference is recorded in [`parity.toml`](parity.toml) and described in the [PHP migration guide](docs/migrating-from-php.md).
 
 - **Input size bounds and streaming safety (`middleware.size_limit_and_streaming`):** Responses without an exact known length (such as streamed responses) are never buffered, and responses larger than `max_response_bytes` (2 MiB default) pass through unchanged. Core transforms enforce `Limits::max_input_bytes`.
 - **HTML start-tag scoping (`html.elide_attributes.tag_scope`, `html.trim_urls.tag_scope`, `html.defer_javascript.tag_scope`):** `elide_attributes`, `trim_urls`, and `defer_javascript` operate only on real HTML start tags (never text nodes, comments, or inline `<script>` strings). `elide_attributes` removes `method="get"` only on `<form>` elements, `trim_urls` requires `http://` or `https://` on exact `src`/`href`/`action` attributes, and `defer_javascript` requires an exact `src` attribute and formats `<script src="..." defer>` with a single space.
@@ -90,10 +90,13 @@ See the [guide](https://github.com/bowerbird-si/laravel-rust-page-speed/blob/mai
 <!-- /kit:compatibility -->
 
 <!-- kit:counts -->
-39 tests · 88 PHP fixtures · 3 fuzz targets (counted by `kit readme`)
+43 tests · 88 PHP fixtures · 3 fuzz targets (counted by `kit readme`)
 <!-- /kit:counts -->
 
 <!-- kit:related -->
+## Related packages
+
+- [`laravel-go-page-speed`](https://github.com/bowerbird-si/laravel-go-page-speed): the Go version of this package.
 <!-- /kit:related -->
 
 ## Contributing

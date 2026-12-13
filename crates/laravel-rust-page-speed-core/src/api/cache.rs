@@ -99,6 +99,43 @@ pub struct CachedResponse {
     pub expires_at_secs: u64,
 }
 
+/// A cached HTTP API response with byte-exact header values for middleware replay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CachedResponseBytes {
+    /// Response body bytes.
+    pub body: Vec<u8>,
+    /// HTTP status code.
+    pub status: u16,
+    /// Preserved response headers as name and raw value pairs.
+    pub headers: Vec<(String, Vec<u8>)>,
+    /// Unix epoch timestamp in seconds when cached.
+    pub cached_at_secs: u64,
+    /// Expiration instant as Unix epoch seconds.
+    pub expires_at_secs: u64,
+}
+
+impl CachedResponseBytes {
+    /// Creates a response entry for the PHP `ApiResponseCache` equivalent.
+    ///
+    /// ```
+    /// use laravel_rust_page_speed_core::api::CachedResponseBytes;
+    ///
+    /// let entry = CachedResponseBytes::new(b"{}".to_vec(), 200, vec![]);
+    /// assert_eq!(entry.status, 200);
+    /// ```
+    #[must_use]
+    pub fn new(body: Vec<u8>, status: u16, headers: Vec<(String, Vec<u8>)>) -> Self {
+        Self {
+            body,
+            status,
+            headers,
+            cached_at_secs: 0,
+            expires_at_secs: 0,
+        }
+    }
+}
+
 /// Builds dynamic invalidation tags for `path`, matching `ApiResponseCache::buildDynamicPathTags`.
 #[must_use]
 pub fn build_dynamic_path_tags(path: &str, config: &DynamicTaggingConfig) -> Vec<String> {
@@ -238,7 +275,7 @@ pub struct CacheMetrics {
 
 #[derive(Default)]
 struct CacheInner {
-    entries: HashMap<String, CachedResponse>,
+    entries: HashMap<String, CachedResponseBytes>,
     tag_index: HashMap<String, HashSet<String>>,
     key_tags: HashMap<String, Vec<String>>,
 }
@@ -290,8 +327,26 @@ impl ResponseCache {
     }
 
     /// Looks up a non-expired cached response by `key`.
+    ///
+    /// This string view includes UTF-8 header values. Use [`Self::get_bytes`] for all values.
     #[must_use]
     pub fn get(&self, key: &str) -> Option<CachedResponse> {
+        self.get_bytes(key).map(|entry| CachedResponse {
+            body: entry.body,
+            status: entry.status,
+            headers: entry
+                .headers
+                .into_iter()
+                .filter_map(|(name, value)| String::from_utf8(value).ok().map(|value| (name, value)))
+                .collect(),
+            cached_at_secs: entry.cached_at_secs,
+            expires_at_secs: entry.expires_at_secs,
+        })
+    }
+
+    /// Looks up a non-expired response with byte-exact headers for `ApiResponseCache` replay.
+    #[must_use]
+    pub fn get_bytes(&self, key: &str) -> Option<CachedResponseBytes> {
         let now = now_secs();
         let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let expired = guard
@@ -306,7 +361,22 @@ impl ResponseCache {
     }
 
     /// Stores `entry` under `key` and indexes it under every tag in `tags`.
-    pub fn put(&self, key: String, mut entry: CachedResponse, tags: &[String], ttl: Duration) {
+    pub fn put(&self, key: String, entry: CachedResponse, tags: &[String], ttl: Duration) {
+        let headers = entry
+            .headers
+            .into_iter()
+            .map(|(name, value)| (name, value.into_bytes()))
+            .collect();
+        self.put_bytes(
+            key,
+            CachedResponseBytes::new(entry.body, entry.status, headers),
+            tags,
+            ttl,
+        );
+    }
+
+    /// Stores an `ApiResponseCache` entry with byte-exact headers and indexes it under `tags`.
+    pub fn put_bytes(&self, key: String, mut entry: CachedResponseBytes, tags: &[String], ttl: Duration) {
         let now = now_secs();
         entry.cached_at_secs = now;
         entry.expires_at_secs = now.saturating_add(ttl.as_secs());

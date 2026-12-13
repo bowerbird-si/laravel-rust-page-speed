@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use laravel_rust_page_speed_core::api::{
     CheckResult, CheckStatus, CircuitBreaker, CircuitBreakerConfig, CircuitScope, CircuitState,
     EtagAlgorithm, HealthCheckConfig, HealthChecker, ResponseCache, compute_etag, etag_matches,
-    etag_matches_headers, minify_json, minify_json_with_limits,
+    etag_matches_header_bytes, etag_matches_headers, minify_json, minify_json_with_limits,
 };
 use laravel_rust_page_speed_core::{
     Limits, PageSpeedError, Pipeline, Transform, collapse_whitespace, collapse_whitespace_with_limits,
@@ -538,6 +538,29 @@ fn api_etag_cache_circuit_breaker_and_health_behavior() {
     // MinifyJson preserves arbitrary precision decimals
     let compacted = minify_json("{\n  \"v\": 0.123456789012345678901234\n}").expect("ok");
     assert_eq!(compacted, "{\"v\":0.123456789012345678901234}");
+}
+
+#[test]
+fn etag_wildcard_requires_the_whole_field() {
+    let target = "\"abc\"";
+    for malformed in ["*, \"abc\"", "\"abc\", *", "*, *", ", *", "*,"] {
+        assert!(!etag_matches(malformed, target), "{malformed}");
+    }
+    assert!(etag_matches(" \t* ", target));
+    assert!(!etag_matches_headers(["*", target], target));
+    assert!(!etag_matches_headers([target, "*"], target));
+}
+
+#[test]
+fn etag_opaque_values_accept_obs_text_and_reject_invalid_bytes() {
+    let target = b"\"a,\x80\xff\"";
+    assert!(etag_matches_header_bytes(
+        [b"\"other\"".as_slice(), b"W/\"a,\x80\xff\"".as_slice()],
+        target,
+    ));
+    for invalid in [b"\"a b\"", b"\"a\tb\"", b"\"a\x00b\"", b"\"a\x7fb\"", b"\"a\"b\""] {
+        assert!(!etag_matches_header_bytes([invalid.as_slice()], invalid));
+    }
 }
 
 #[test]

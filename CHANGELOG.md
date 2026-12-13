@@ -6,6 +6,19 @@ versioning rules: while the version is `0.x`, a minor release may break, a patch
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-13
+
+### Fixed
+
+- Replay cached API response header values byte for byte and omit hop-by-hop fields named by `Connection`.
+- Apply RFC 9110 weak ETag comparison to raw header values, including non-ASCII opaque tag bytes.
+  Require the wildcard to be the entire combined `If-None-Match` field.
+
+### Documentation
+
+- Describe bounded body polling, replay and read errors, and document how to limit information in public health checks.
+- Link the README differences from PHP to the migration guide.
+
 ## [0.1.0] - 2026-12-12
 
 ### Added

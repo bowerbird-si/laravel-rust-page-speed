@@ -554,6 +554,16 @@ async fn api_cache_enforces_isolation_rfc9111_and_preserves_security_headers() {
                                 header::X_CONTENT_TYPE_OPTIONS,
                                 HeaderValue::from_static("nosniff"),
                             );
+                            let headers = r.headers_mut();
+                            headers.append("x-opaque", HeaderValue::from_bytes(b"\x80\xff").unwrap());
+                            headers.append("x-opaque", HeaderValue::from_static("second"));
+                            headers.append(header::CONNECTION, HeaderValue::from_static("keep-alive"));
+                            headers.append(
+                                header::CONNECTION,
+                                HeaderValue::from_static(" X-Custom-Hop, x-other-hop"),
+                            );
+                            headers.insert("x-custom-hop", HeaderValue::from_static("only on miss"));
+                            headers.insert("x-other-hop", HeaderValue::from_static("only on miss"));
                             r
                         }
                     })
@@ -631,6 +641,17 @@ async fn api_cache_enforces_isolation_rfc9111_and_preserves_security_headers() {
     assert_eq!(p2.header("x-cache-status"), Some("HIT"));
     assert_eq!(p2.text(), p1.text());
     assert_eq!(p2.header("x-content-type-options"), Some("nosniff"));
+    let opaque = p2
+        .headers()
+        .get_all("x-opaque")
+        .iter()
+        .map(HeaderValue::as_bytes)
+        .collect::<Vec<_>>();
+    assert_eq!(opaque, [b"\x80\xff".as_slice(), b"second".as_slice()]);
+    assert_eq!(p1.header("x-custom-hop"), Some("only on miss"));
+    for header in ["connection", "x-custom-hop", "x-other-hop"] {
+        assert!(!p2.headers().contains_key(header), "{header} was replayed");
+    }
 
     // 2. Different Origin gets its own cache key (no cross-origin poisoning).
     let p_other_origin = app.get("/api/public").header("Origin", "https://b.example").await;
@@ -897,6 +918,11 @@ async fn api_guards_etag_policy_circuit_config_route_scope_slow_perf_and_csp_wor
         .header("If-None-Match", "\"a,*,b\"")
         .await;
     assert_eq!(no_304.status(), 200);
+    let wildcard_list = app
+        .get("/api/etag-nocache")
+        .header("If-None-Match", "*, \"abc\"")
+        .await;
+    assert_eq!(wildcard_list.status(), 200);
 
     let guarded_min = app.get("/api/minify-guarded").await;
     assert_eq!(guarded_min.text(), "{\n  \"keep\": 1\n}");
