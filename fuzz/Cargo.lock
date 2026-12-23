@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "laravel-rust-page-speed-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "flate2",
  "hex",
