@@ -15,7 +15,7 @@ that PHP itself generates.
 
 ```toml
 [dependencies]
-laravel-rust-page-speed = "0.3"
+laravel-rust-page-speed = "0.4"
 ```
 
 ```rust
@@ -85,7 +85,7 @@ See the [guide](https://github.com/bowerbird-si/laravel-rust-page-speed/blob/mai
 <!-- kit:compatibility -->
 | Crate | Framework | Lowest supported | Latest tested | MSRV |
 | --- | --- | --- | --- | --- |
-| `laravel-rust-page-speed` | `laravel-rust` 0.5 | 0.5.0 | 0.5.0 | 1.99 |
+| `laravel-rust-page-speed` | `laravel-rust` 0.7 | 0.7.0 | 0.7.0 | 1.99 |
 | `laravel-rust-page-speed-core` | none | — | — | 1.99 |
 <!-- /kit:compatibility -->
 

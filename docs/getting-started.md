@@ -5,7 +5,7 @@ Install `laravel-rust-page-speed`, run the framework-free HTML optimization pipe
 ## Prerequisites
 
 - Rust 1.99 or newer (edition 2024).
-- Laravel for Rust 0.5 when using the HTTP middleware adapter (`laravel-rust-page-speed-core` works without the framework).
+- Laravel for Rust 0.7 when using the HTTP middleware adapter (`laravel-rust-page-speed-core` works without the framework).
 
 ## Installation
 
@@ -13,14 +13,14 @@ Add the crate to `Cargo.toml`:
 
 ```toml
 [dependencies]
-laravel-rust-page-speed = "0.3"
+laravel-rust-page-speed = "0.4"
 ```
 
 To use only the framework-free HTML transforms and API helpers without pulling in `laravel-rust`, depend on `laravel-rust-page-speed-core` instead:
 
 ```toml
 [dependencies]
-laravel-rust-page-speed-core = "0.3"
+laravel-rust-page-speed-core = "0.4"
 ```
 
 ## Quick start
